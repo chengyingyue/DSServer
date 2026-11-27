@@ -36,6 +36,7 @@ class Config:
     keep_raw_sse: bool = True
     header_whitelist: list[str] = field(default_factory=lambda: list(DEFAULT_HEADER_WHITELIST))
     rate_limits: dict[str, RateLimit] = field(default_factory=dict)
+    gemini_thinking: bool = False
 
     def port_for(self, env: str) -> int:
         return self.test_port if env == "test" else self.port
@@ -90,6 +91,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
         keep_raw_sse=bool(data.get("keep_raw_sse", True)),
         header_whitelist=list(data.get("header_whitelist", DEFAULT_HEADER_WHITELIST)),
         rate_limits=_load_rate_limits(data.get("rate_limits")),
+        gemini_thinking=bool(data.get("gemini_thinking", False)),
     )
 
 

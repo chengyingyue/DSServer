@@ -42,6 +42,27 @@ keep_raw_sse = true
 | `deep_paths` | Upstream paths to intercept and record |
 | `store_dir` | Data directory, default `data` |
 | `keep_raw_sse` | Whether to keep the raw SSE of streaming responses |
+| `gemini_thinking` | See "Gemini thinking" below; default `false` |
+
+### Gemini thinking
+
+Google's OpenAI-compatible streaming endpoint only returns a thought
+*signature*, never the thought text — clients have nothing to render in a
+thinking panel. When `gemini_thinking = true` (set in `config-gemini.toml`),
+the Bridge converts a streaming chat request into a non-streaming call with
+`extra_body.google.thinking_config.include_thoughts = true` and replays the
+completion as SSE. Thought text is split out of `<thought>` blocks into
+`reasoning_content` deltas, which OpenAI-compatible clients understand.
+
+Trade-offs:
+
+- The response is **not truly streamed**: the Bridge waits for the full
+  completion before replaying it, so time-to-first-token is higher.
+- `reasoning_effort` is translated to `thinking_level` (both cannot be sent
+  together; Google rejects requests carrying both). `none` is passed through
+  unchanged, so the model's own support for disabling thinking decides.
+- Tool-call signatures (`extra_content.google.thought_signature`) are kept in
+  the replayed deltas, so multi-turn tool calling still works.
 
 The two Bridge instances use disjoint ports:
 

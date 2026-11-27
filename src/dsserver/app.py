@@ -59,6 +59,7 @@ from .models import (
 from .ratelimit import Decision, RateLimiter
 from .store import Store
 from .stream import StreamResult, tee_sse
+from .thinking import completion_to_sse, inject_thinking
 from .tokens import (
     MAX_UPLOAD_BYTES,
     Counter,
@@ -901,6 +902,22 @@ def create_app(
                     headers={"retry-after": str(decision.retry_after)},
                 )
 
+        # Google's OpenAI-compatible streaming endpoint only returns a
+        # thought signature, not the thought text. For the Gemini instance we
+        # convert such requests into a non-streaming call with a
+        # thinking_config, then replay the completion as SSE with
+        # reasoning_content deltas. Requests that explicitly set
+        # reasoning_effort="none" are left as ordinary streams.
+        thinking_replay = False
+        if config.gemini_thinking and chat_request is not None and chat_request.stream:
+            try:
+                replay_payload = json.loads(body)
+            except ValueError:
+                replay_payload = None
+            if isinstance(replay_payload, dict) and inject_thinking(replay_payload):
+                body = json.dumps(replay_payload, ensure_ascii=False).encode("utf-8")
+                thinking_replay = True
+
         started = time.perf_counter()
         upstream_request = client.build_request(
             request.method,
@@ -911,6 +928,42 @@ def create_app(
         upstream_response = await client.send(upstream_request, stream=True)
         status = upstream_response.status_code
         latency_ms = lambda: int((time.perf_counter() - started) * 1000)
+
+        if thinking_replay and 200 <= status < 300:
+            raw = await _read_raw(upstream_response)
+            headers = {
+                name: value
+                for name, value in _forward_response_headers(upstream_response.headers).items()
+                if name.lower() not in {"content-type", "content-length"}
+            }
+            elapsed = latency_ms()
+            try:
+                chunks, result = completion_to_sse(raw)
+            except (ValueError, TypeError):
+                await record_other(request, status, elapsed)
+                return Response(content=raw, status_code=status, headers=headers)
+            if chat_request is None:  # pragma: no cover - guarded by thinking_replay
+                return Response(content=raw, status_code=status, headers=headers)
+            message: dict[str, Any] = {"role": "assistant", "content": result.content}
+            if result.reasoning_content:
+                message["reasoning_content"] = result.reasoning_content
+            if result.tool_calls:
+                message["tool_calls"] = result.tool_calls
+            record = build_exchange(
+                CHAT_KIND,
+                build_client_info(request.headers, config.header_whitelist),
+                chat_request.to_request_dict(request.url.path),
+                build_chat_response(status, result.usage, result.finish_reason, message),
+                {"latency_ms": elapsed, "upstream": upstream_host},
+                raw_sse=result.raw_sse if config.keep_raw_sse else None,
+            )
+            await persist(record.to_dict(), markdown=True)
+            return StreamingResponse(
+                iter(chunks),
+                status_code=status,
+                headers=headers,
+                media_type="text/event-stream",
+            )
 
         if chat_request is not None and 200 <= status < 300 and not chat_request.stream:
             raw = await _read_raw(upstream_response)
