@@ -49,18 +49,23 @@ keep_raw_sse = true
 Google's OpenAI-compatible streaming endpoint only returns a thought
 *signature*, never the thought text — clients have nothing to render in a
 thinking panel. When `gemini_thinking = true` (set in `config-gemini.toml`),
-the Bridge converts a streaming chat request into a non-streaming call with
-`extra_body.google.thinking_config.include_thoughts = true` and replays the
-completion as SSE. Thought text is split out of `<thought>` blocks into
-`reasoning_content` deltas, which OpenAI-compatible clients understand.
+a streaming request **that asks for a specific `reasoning_effort`** is
+converted into a non-streaming call with
+`extra_body.google.thinking_config.include_thoughts = true` and replayed as
+SSE. Thought text is split out of `<thought>` blocks into `reasoning_content`
+deltas, which OpenAI-compatible clients understand. Requests with no effort
+(the default session) and `reasoning_effort = "none"` stay native streams.
 
 Trade-offs:
 
-- The response is **not truly streamed**: the Bridge waits for the full
-  completion before replaying it, so time-to-first-token is higher.
+- A converted response is **not truly streamed**: the Bridge waits for the
+  full completion before replaying it, so time-to-first-token is higher.
+  Only clients that picked a thinking strength pay this cost.
 - `reasoning_effort` is translated to `thinking_level` (both cannot be sent
   together; Google rejects requests carrying both). `none` is passed through
   unchanged, so the model's own support for disabling thinking decides.
+- See `docs/gemini-openai-thinking.md` for the upstream behaviour this works
+  around, and ADR 0008 for why the conversion lives in the Bridge.
 - Tool-call signatures (`extra_content.google.thought_signature`) are kept in
   the replayed deltas, so multi-turn tool calling still works.
 

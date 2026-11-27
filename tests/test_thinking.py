@@ -69,6 +69,14 @@ def test_inject_thinking_skips_explicit_none():
     assert "extra_body" not in payload
 
 
+def test_inject_thinking_skips_missing_effort():
+    payload = {"model": "gemini-3.5-flash-lite", "stream": True}
+    assert inject_thinking(payload) is False
+    assert payload["stream"] is True
+    assert "extra_body" not in payload
+    assert "reasoning_effort" not in payload
+
+
 def test_split_thought_handles_content_after_tag():
     reasoning, content = split_thought("<thought>Step one</thought>\n\nThe answer is 391.")
     assert reasoning == "Step one"
@@ -163,15 +171,20 @@ async def test_replayed_exchange_is_recorded_with_reasoning(config):
     assert record["response"]["message"]["content"] == "391."
 
 
+NATIVE_SSE = b'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+
+
+def native_handler(seen: dict[str, object]) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return streaming_response(200, NATIVE_SSE, {"content-type": "text/event-stream"})
+    return handler
+
+
 async def test_no_replay_when_thinking_disabled(config):
     config.gemini_thinking = False
     seen: dict[str, object] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = json.loads(request.content)
-        return streaming_response(200, b"data: [DONE]\n\n", {"content-type": "text/event-stream"})
-
-    app = build_app(config, handler)
+    app = build_app(config, native_handler(seen))
     async with client_for(app) as client:
         await client.post("/v1beta/openai/chat/completions", json=GEMINI_REQUEST)
 
@@ -179,6 +192,27 @@ async def test_no_replay_when_thinking_disabled(config):
     assert isinstance(body, dict)
     assert body["stream"] is True
     assert "extra_body" not in body
+
+
+async def test_no_replay_when_effort_absent(config):
+    """A default session (no reasoning_effort) stays a native stream.
+
+    Otherwise every Gemini request would be forced non-streaming with a
+    medium thinking level, raising latency and downgrading the upstream's
+    default strength for clients that never asked for thinking.
+    """
+    seen: dict[str, object] = {}
+    app = build_app(gemini_config(config), native_handler(seen))
+    payload = {"model": "gemini-3.5-flash-lite", "stream": True, "messages": [{"role": "user", "content": "Hi"}]}
+    async with client_for(app) as client:
+        response = await client.post("/v1beta/openai/chat/completions", json=payload)
+
+    assert response.content == NATIVE_SSE
+    body = seen["body"]
+    assert isinstance(body, dict)
+    assert body["stream"] is True
+    assert "extra_body" not in body
+    assert "reasoning_effort" not in body
 
 
 async def test_effort_none_keeps_native_stream(config):

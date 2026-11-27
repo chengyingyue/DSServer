@@ -52,12 +52,13 @@ keep_raw_sse = true
 
 ### Gemini 思考过程
 
-Google 的 OpenAI 兼容流式端点只返回思考**签名**，不返回思考正文，客户端没有内容可以渲染。当 `gemini_thinking = true`（在 `config-gemini.toml` 中设置）时，Bridge 会把流式请求转成非流式调用，带上 `extra_body.google.thinking_config.include_thoughts = true`，再把完成结果重放为 SSE。思考正文从 `<thought>` 块中拆出，放进 `reasoning_content` delta，兼容 OpenAI 协议的客户端可以识别。
+Google 的 OpenAI 兼容流式端点只返回思考**签名**，不返回思考正文，客户端没有内容可以渲染。当 `gemini_thinking = true`（在 `config-gemini.toml` 中设置）时，**显式指定了 `reasoning_effort`** 的流式请求会被转成非流式调用，带上 `extra_body.google.thinking_config.include_thoughts = true`，再把完成结果重放为 SSE。思考正文从 `<thought>` 块中拆出，放进 `reasoning_content` delta，兼容 OpenAI 协议的客户端可以识别。未指定 effort（默认会话）和 `reasoning_effort = "none"` 的请求保持原生流式。
 
 权衡：
 
-- 响应**不是真正流式**的：Bridge 要等完整响应才重放，首字延迟会变高。
+- 被转换的响应**不是真正流式**的：Bridge 要等完整响应才重放，首字延迟会变高。只有选择了思考强度的请求承担这个代价。
 - `reasoning_effort` 会转换成 `thinking_level`（两者不能同时发送，Google 会拒绝同时携带的请求）；`none` 原样透传，由模型自身决定是否支持关闭思考。
+- 上游行为细节见 `docs/gemini-openai-thinking.md`，转换为何放在 Bridge 见 ADR 0008。
 - 工具调用签名（`extra_content.google.thought_signature`）保留在重放的 delta 中，多轮工具调用正常工作。
 
 两个 Bridge 实例使用互不冲突的端口：

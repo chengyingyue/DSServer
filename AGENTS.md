@@ -34,6 +34,10 @@ The test server shares `data/` with production; use it for read-only checks and
 keep write tests in pytest temp stores. Stop servers before `uv sync` if
 `.venv/Scripts/dsserver.exe` is locked (`--stop --env all`).
 
+Before changing thinking, streaming, or upstream request shape on the Gemini
+Bridge (8788), read `docs/gemini-openai-thinking.md` and ADR 0008 — the
+endpoint's streaming/non-streaming difference is not visible from the code.
+
 Remote Clients (opencode on this PC, the phone) reach the Bridge through
 Tailscale. When one of them cannot connect, run
 `uv run python scripts/check_remote.py` first: it checks the tailnet state, the

@@ -55,11 +55,15 @@ def inject_thinking(payload: dict[str, Any]) -> bool:
     """Add a thinking_config to a chat request and force non-streaming.
 
     `reasoning_effort` must be removed: Google rejects requests that carry
-    both it and a custom `thinking_config`.  Returns False for requests that
-    explicitly disabled thinking ("none"), which are left untouched.
+    both it and a custom `thinking_config`.  Returns False for requests with
+    no explicit effort (the default session) or with thinking disabled
+    ("none"); those are left as native streams.  Only a client that asked for
+    a specific thinking strength pays the non-streaming latency.
     """
     effort = payload.get("reasoning_effort")
-    if isinstance(effort, str) and effort.strip().lower() == "none":
+    if not isinstance(effort, str) or not effort.strip():
+        return False
+    if effort.strip().lower() == "none":
         return False
 
     level = thinking_level_for(effort, payload.get("model"))

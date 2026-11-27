@@ -1,4 +1,15 @@
 #!/bin/sh
 # Runs the repo's checks (pytest, mypy, GUI JS) before each commit.
 # Enable once per clone:  git config core.hooksPath .githooks
-exec uv run python scripts/check.py
+# Prefer uv; fall back to the venv interpreter when uv is off PATH (agent shells).
+if command -v uv >/dev/null 2>&1; then
+  exec uv run python scripts/check.py
+fi
+if [ -x .venv/Scripts/python.exe ]; then
+  exec .venv/Scripts/python.exe scripts/check.py
+fi
+if [ -x .venv/bin/python ]; then
+  exec .venv/bin/python scripts/check.py
+fi
+echo "pre-commit: neither uv nor a venv Python found; run scripts/check.py manually" >&2
+exit 1
