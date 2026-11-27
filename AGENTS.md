@@ -9,22 +9,26 @@ Orient yourself before starting work:
 - Decision history: `docs/adr/`
 - Current feature work (specs + tickets): `.scratch/<feature>/`
 - Baseline: run `git status` and `uv run python scripts/check.py` before changing
-  code; surface a red baseline before building on it.
+  code; surface a red baseline before building on it. If `uv` is not on PATH,
+  use `.venv/Scripts/python.exe scripts/check.py` instead.
 
 ## Local server
 
 A background `dsserver` may still be bound to a port with an **older build** —
-restart it after code changes with the detached launcher below, and confirm it
-serves current code before debugging against it. Confirm readiness with
-`Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8788/` or add `--wait` to
-the launcher; the log line is not reliable. See `README.md` §Run for the
-prod/test port split.
+restart it after code changes, and confirm it serves current code before
+debugging against it. The log line is not reliable; confirm readiness with
+`Invoke-WebRequest -UseBasicParsing http://127.0.0.1:<port>/`. Canonical port
+map: `README.md` §Configure.
 
-Use `uv run python scripts/restart.py --env test` (port 8788) for testing, and
-`--env prod` (port 8787) only when the owner asks. The launcher detaches and
-returns immediately. **Do not use `Start-Process` with redirected
-stdout/stderr plus `Start-Sleep`** — it has repeatedly hung this environment.
-Add `--restart` to replace whatever is already listening on that port.
+For a service that must survive agent tool calls, use
+`uv run python scripts/start_persistent.py --env prod` (uv fallback:
+`.venv\Scripts\python.exe scripts/start_persistent.py --env prod`). It launches
+through Task Scheduler, so the process is not reaped when the calling tool
+exits. `scripts/restart.py` is fine from a manual shell, but in agent sessions
+its detached process tree dies on tool exit. Use `scripts/restart.py --env test`
+for testing and `--env prod` only when the owner asks; add `--restart` to
+replace a listener. **Do not use `Start-Process` with redirected stdout/stderr
+plus `Start-Sleep`** — it has repeatedly hung this environment.
 
 The test server shares `data/` with production; use it for read-only checks and
 keep write tests in pytest temp stores. Stop servers before `uv sync` if

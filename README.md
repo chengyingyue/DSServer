@@ -25,7 +25,7 @@ Edit `config.toml`:
 upstream_base_url = "https://api.deepseek.com"
 bind = "0.0.0.0"            # listen on the LAN; use 127.0.0.1 for local-only
 port = 8787                # production port
-test_port = 8788           # port used with `--env test`
+test_port = 8789           # port used with `--env test`
 smart_zone_tokens = 150000 # context budget used for the token display
 deep_paths = ["/chat/completions", "/v1/chat/completions"]
 store_dir = "data"
@@ -37,11 +37,18 @@ keep_raw_sse = true
 | `upstream_base_url` | Upstream LLM provider; currently DeepSeek |
 | `bind` | Listen address; `0.0.0.0` allows LAN access |
 | `port` | Production port, default 8787 |
-| `test_port` | Test port, default 8788; serve on one or the other |
+| `test_port` | Test port, default 8789; serve on one or the other |
 | `smart_zone_tokens` | Smart-zone context budget for the token display, default 150000 |
 | `deep_paths` | Upstream paths to intercept and record |
 | `store_dir` | Data directory, default `data` |
 | `keep_raw_sse` | Whether to keep the raw SSE of streaming responses |
+
+The two Bridge instances use disjoint ports:
+
+| Instance | Config | Production | Test | Facts Store |
+| --- | --- | --- | --- | --- |
+| DeepSeek | `config.toml` | 8787 | 8789 | `data/` |
+| Gemini | `config-gemini.toml` | 8788 | 8790 | `data-gemini/` |
 
 > The API key is carried by the Client and passed through; the Bridge **never
 > stores** it.
@@ -53,7 +60,7 @@ uv run dsserver
 ```
 
 By default the Bridge serves on the **production** port (`port`, 8787). To serve
-on the **test** port (`test_port`, 8788) instead — for experiments that must not
+on the **test** port (`test_port`, 8789) instead — for experiments that must not
 disturb real traffic — pass `--env test`:
 
 ```
@@ -99,7 +106,7 @@ Use the detached launcher; it starts the Bridge with logs in
 uv run python scripts/restart.py --env test
 ```
 
-`--env test` uses `test_port` (8788); `--env prod` uses `port` (8787). Add
+`--env test` uses `test_port` (8789); `--env prod` uses `port` (8787). Add
 `--restart` to replace whatever is already listening on that port; add `--wait`
 to poll until the page responds. Stop one or both servers with `--stop --env
 test`, `--stop --env prod`, or `--stop --env all` (for example before
@@ -111,7 +118,7 @@ keep write tests in pytest temp stores.
 Check it is running and stop it when needed:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8788/
+Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8789/
 Get-Process -Name dsserver
 Stop-Process -Name dsserver
 ```
@@ -136,7 +143,8 @@ defines limits per model under `[rate_limits."<model>"]`. Defaults are 4 RPM /
 180K TPM for Flash models and 12 RPM / 180K TPM for Flash-Lite. A rejected
 request is answered locally with an OpenAI-compatible 429 (`retry-after`
 header); it never reaches Google. Input tokens are estimated with the DeepSeek
-tokenizer, so the ceilings leave a deliberate margin.
+tokenizer, so the ceilings leave a deliberate margin. Its test port is 8790,
+so no port is shared with the DeepSeek instance (8787 / 8789).
 
 To use it, point a Client's Gemini endpoint at
 `http://127.0.0.1:8788/v1beta/openai/chat/completions`. To roll back, point the
@@ -269,7 +277,7 @@ port. When a remote Client cannot connect, run
 
 - [ ] `uv sync` succeeds and `.venv` is created
 - [ ] `uv run dsserver` listens on port 8787
-- [ ] `uv run dsserver serve --env test` listens on port 8788
+- [ ] `uv run dsserver serve --env test` listens on port 8789
 - [ ] `POST /save` returns the latest user input + `saved · N tokens`, forwards
       nothing upstream, and appears in the Markdown
 - [ ] The Tokens section counts an uploaded Markdown, text, JSON, or JSONL file

@@ -31,7 +31,7 @@ uv sync
 upstream_base_url = "https://api.deepseek.com"
 bind = "0.0.0.0"            # 监听局域网；仅本机使用改为 127.0.0.1
 port = 8787                # 生产端口
-test_port = 8788           # 测试端口（配合 --env test 使用）
+test_port = 8789           # 测试端口（配合 --env test 使用）
 smart_zone_tokens = 150000 # 用于 token 显示的上下文预算
 deep_paths = ["/chat/completions", "/v1/chat/completions"]
 store_dir = "data"
@@ -43,11 +43,18 @@ keep_raw_sse = true
 | `upstream_base_url` | 上游 LLM 提供方地址，目前为 DeepSeek |
 | `bind` | 监听地址；`0.0.0.0` 表示允许局域网访问 |
 | `port` | 生产端口，默认 8787 |
-| `test_port` | 测试端口，默认 8788；与生产端口二选一启动 |
+| `test_port` | 测试端口，默认 8789；与生产端口二选一启动 |
 | `smart_zone_tokens` | 「智能区」上下文预算，用于 token 占比显示，默认 150000 |
 | `deep_paths` | 需要拦截并记录的上游路径 |
 | `store_dir` | 数据存储目录，默认 `data` |
 | `keep_raw_sse` | 是否保留流式响应的原始 SSE |
+
+两个 Bridge 实例使用互不冲突的端口：
+
+| 实例 | 配置 | 生产端口 | 测试端口 | 事实源 |
+| --- | --- | --- | --- | --- |
+| DeepSeek | `config.toml` | 8787 | 8789 | `data/` |
+| Gemini | `config-gemini.toml` | 8788 | 8790 | `data-gemini/` |
 
 > API Key 由客户端自带并原样透传，桥接器**从不存储**密钥。
 
@@ -57,7 +64,7 @@ keep_raw_sse = true
 uv run dsserver
 ```
 
-默认监听**生产端口**（`port`，8787）。若想改到**测试端口**（`test_port`，8788）——
+默认监听**生产端口**（`port`，8787）。若想改到**测试端口**（`test_port`，8789）——
 用于不想干扰真实流量的试验——加 `--env test`：
 
 ```powershell
@@ -101,7 +108,7 @@ token 数覆盖请求中所有消息内容，是内容估算；上游的聊天�
 uv run python scripts/restart.py --env test
 ```
 
-`--env test` 使用 `test_port`（8788）；`--env prod` 使用 `port`（8787）。加
+`--env test` 使用 `test_port`（8789）；`--env prod` 使用 `port`（8787）。加
 `--restart` 会替换该端口上已有的进程；加 `--wait` 会等到页面可访问再返回。用
 `--stop --env test`、`--stop --env prod` 或 `--stop --env all` 停止一个或两个服务
 （例如在 `uv sync` 之前）。
@@ -111,7 +118,7 @@ uv run python scripts/restart.py --env test
 查看是否在运行，以及需要时停止：
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8788/
+Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8789/
 Get-Process -Name dsserver
 Stop-Process -Name dsserver
 ```
@@ -214,7 +221,7 @@ Total token: 89,000
 
 - [ ] `uv sync` 成功，`.venv` 已生成
 - [ ] `uv run dsserver` 正常监听 8787 端口
-- [ ] `uv run dsserver serve --env test` 正常监听 8788 端口
+- [ ] `uv run dsserver serve --env test` 正常监听 8789 端口
 - [ ] `POST /save` 在助手位置返回「最新用户输入 + `saved · N tokens`」，且不转发上游、出现在 Markdown 中
 - [ ] 网页界面的 Tokens 区块能估算上传的 Markdown、文本、JSON 或 JSONL 文件
 - [ ] 渲染出的会话顶部显示最新一轮的 `Prompt token` / `Total token` 与占比

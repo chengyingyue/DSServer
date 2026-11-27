@@ -29,7 +29,7 @@ class Config:
     upstream_base_url: str = "https://api.deepseek.com"
     bind: str = "0.0.0.0"
     port: int = 8787
-    test_port: int = 8788
+    test_port: int = 8789
     smart_zone_tokens: int = 150000
     deep_paths: list[str] = field(default_factory=lambda: list(DEFAULT_DEEP_PATHS))
     store_dir: Path = field(default_factory=lambda: Path("data"))

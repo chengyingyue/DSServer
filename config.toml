@@ -1,7 +1,7 @@
 upstream_base_url = "https://api.deepseek.com"
 bind = "0.0.0.0"
 port = 8787
-test_port = 8788
+test_port = 8789
 smart_zone_tokens = 150000
 deep_paths = ["/chat/completions", "/v1/chat/completions"]
 store_dir = "data"

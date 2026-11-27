@@ -5,7 +5,7 @@
 upstream_base_url = "https://generativelanguage.googleapis.com"
 bind = "127.0.0.1"
 port = 8788
-test_port = 8789
+test_port = 8790
 smart_zone_tokens = 150000
 deep_paths = ["/v1beta/openai/chat/completions"]
 store_dir = "data-gemini"

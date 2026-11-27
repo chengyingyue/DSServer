@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from dsserver.config import Config, load_config
 
 
 def test_port_for_selects_prod_and_test():
-    config = Config(port=8787, test_port=8788)
+    config = Config(port=8787, test_port=8789)
     assert config.port_for("prod") == 8787
-    assert config.port_for("test") == 8788
+    assert config.port_for("test") == 8789
 
 
 def test_load_config_reads_test_port_and_smart_zone(tmp_path):
@@ -24,7 +26,7 @@ def test_load_config_defaults_test_port_and_smart_zone(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("port = 8787\n", encoding="utf-8")
     config = load_config(path)
-    assert config.test_port == 8788
+    assert config.test_port == 8789
     assert config.smart_zone_tokens == 150000
 
 
@@ -49,3 +51,16 @@ def test_load_config_ignores_invalid_rate_limits(tmp_path):
         encoding="utf-8",
     )
     assert load_config(path).rate_limits == {}
+
+
+def test_repo_configs_do_not_share_ports():
+    root = Path(__file__).resolve().parents[1]
+    deepseek = load_config(root / "config.toml")
+    gemini = load_config(root / "config-gemini.toml")
+    deepseek_ports = {deepseek.port, deepseek.test_port}
+    gemini_ports = {gemini.port, gemini.test_port}
+    overlap = deepseek_ports & gemini_ports
+    assert not overlap, (
+        "config.toml and config-gemini.toml share port(s): "
+        f"{sorted(overlap)}"
+    )

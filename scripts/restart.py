@@ -18,10 +18,10 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 def port_for(env: str, config_name: str = "config.toml") -> int:
     path = ROOT / config_name
     if not path.exists():
-        return 8788 if env == "test" else 8787
+        return 8789 if env == "test" else 8787
     with path.open("rb") as handle:
         data = tomllib.load(handle)
-    default = 8788 if env == "test" else 8787
+    default = 8789 if env == "test" else 8787
     return int(data.get("test_port" if env == "test" else "port", default))
 
 
