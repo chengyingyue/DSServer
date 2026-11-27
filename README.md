@@ -119,6 +119,41 @@ Stop-Process -Name dsserver
 Do not use `Start-Process` with redirected stdout/stderr together with
 `Start-Sleep` — it can hang the calling shell.
 
+## Gemini instance (rate-limited)
+
+A second Bridge instance serves Gemini traffic through `config-gemini.toml`. It
+forwards to Google AI Studio, but applies per-model admission control before
+forwarding: a rolling 60-second window with an RPM and an estimated-input-TPM
+ceiling. It does **not** touch the production DeepSeek Bridge or global
+WorkBuddy settings. See `docs/adr/0007-gemini-admission-control.md`.
+
+```
+uv run dsserver serve --config config-gemini.toml --env prod
+```
+
+The config listens on `127.0.0.1:8788`, stores Records in `data-gemini/`, and
+defines limits per model under `[rate_limits."<model>"]`. Defaults are 4 RPM /
+180K TPM for Flash models and 12 RPM / 180K TPM for Flash-Lite. A rejected
+request is answered locally with an OpenAI-compatible 429 (`retry-after`
+header); it never reaches Google. Input tokens are estimated with the DeepSeek
+tokenizer, so the ceilings leave a deliberate margin.
+
+To use it, point a Client's Gemini endpoint at
+`http://127.0.0.1:8788/v1beta/openai/chat/completions`. To roll back, point the
+Client back at `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
+
+### Inspect failures
+
+Every local rejection and every non-2xx Upstream response is persisted as a
+`failure` Record with the raw response body:
+
+```
+uv run dsserver failures --config config-gemini.toml --limit 20
+```
+
+`--limit` defaults to 20. Failures are ignored by rendering, so Conversations
+are unchanged.
+
 ## The web GUI
 
 Open `http://<host>:8787/` in a browser. The same page lets you:
@@ -201,6 +236,7 @@ count, characters, lines, bytes, and the percentage of `smart_zone_tokens`.
 - `data/epub/work/` — editable work copies (owned by the EPUB pipeline)
 - `data/epub/out/` — converted and built EPUBs
 - `data/tokenizers/` — cached DeepSeek tokenizer (downloaded on first use)
+- `data-gemini/exchanges.jsonl` — the Gemini instance's Facts Store (chat + failure Records)
 
 ## Home LAN setup
 

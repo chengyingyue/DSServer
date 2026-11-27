@@ -15,8 +15,8 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
-def port_for(env: str) -> int:
-    path = ROOT / "config.toml"
+def port_for(env: str, config_name: str = "config.toml") -> int:
+    path = ROOT / config_name
     if not path.exists():
         return 8788 if env == "test" else 8787
     with path.open("rb") as handle:
@@ -25,11 +25,10 @@ def port_for(env: str) -> int:
     return int(data.get("test_port" if env == "test" else "port", default))
 
 
-def command(env: str) -> list[str]:
+def command(env: str, config_name: str = "config.toml") -> list[str]:
     executable = Path(sys.executable).with_name("dsserver.exe" if os.name == "nt" else "dsserver")
-    if executable.exists():
-        return [str(executable), "serve", "--env", env]
-    return [sys.executable, "-m", "dsserver", "serve", "--env", env]
+    base = [str(executable)] if executable.exists() else [sys.executable, "-m", "dsserver"]
+    return [*base, "serve", "--config", config_name, "--env", env]
 
 
 def find_pid_on_port(port: int) -> int | None:
@@ -39,7 +38,10 @@ def find_pid_on_port(port: int) -> int | None:
                 ["netstat", "-ano", "-p", "tcp"],
                 capture_output=True,
                 text=True,
+                errors="replace",
             ).stdout
+            if output is None:
+                return None
             for line in output.splitlines():
                 fields = line.split()
                 if (
@@ -98,9 +100,9 @@ def wait_for_http(port: int, timeout: float = 10.0) -> bool:
     return False
 
 
-def stop(env: str) -> None:
+def stop(env: str, config_name: str = "config.toml") -> None:
     for name in ("prod", "test") if env == "all" else (env,):
-        port = port_for(name)
+        port = port_for(name, config_name)
         pid = find_pid_on_port(port)
         if pid is None:
             print(f"no dsserver listening on port {port} ({name})")
@@ -112,9 +114,10 @@ def stop(env: str) -> None:
             print(f"port {port} is still in use after stopping pid {pid}")
 
 
-def start(env: str, port: int) -> None:
-    log_path = ROOT / f"dsserver-{env}.log"
-    error_path = ROOT / f"dsserver-{env}.err.log"
+def start(env: str, port: int, config_name: str = "config.toml") -> None:
+    label = Path(config_name).stem.replace("config", "dsserver")
+    log_path = ROOT / f"{label}-{env}.log"
+    error_path = ROOT / f"{label}-{env}.err.log"
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     with log_path.open("ab") as output, error_path.open("ab") as error:
         for handle in (output, error):
@@ -122,7 +125,7 @@ def start(env: str, port: int) -> None:
             handle.flush()
         if os.name == "nt":
             process = subprocess.Popen(
-                command(env),
+                command(env, config_name),
                 cwd=ROOT,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
@@ -132,7 +135,7 @@ def start(env: str, port: int) -> None:
             )
         else:
             process = subprocess.Popen(
-                command(env),
+                command(env, config_name),
                 cwd=ROOT,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
@@ -147,18 +150,19 @@ def start(env: str, port: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start or restart a detached dsserver.")
     parser.add_argument("--env", choices=["prod", "test", "all"], default="test")
+    parser.add_argument("--config", default="config.toml")
     parser.add_argument("--restart", action="store_true")
     parser.add_argument("--stop", action="store_true")
     parser.add_argument("--wait", action="store_true")
     args = parser.parse_args()
 
     if args.stop:
-        stop(args.env)
+        stop(args.env, args.config)
         return
     if args.env == "all":
         parser.error("--env all is only valid with --stop")
 
-    port = port_for(args.env)
+    port = port_for(args.env, args.config)
     pid = find_pid_on_port(port)
     if pid is not None:
         if not args.restart:
@@ -168,7 +172,7 @@ def main() -> None:
         if not wait_for_port(port):
             print(f"port {port} is still in use after stopping pid {pid}")
             raise SystemExit(1)
-    start(args.env, port)
+    start(args.env, port, args.config)
     if args.wait:
         if wait_for_http(port):
             print(f"ready: http://127.0.0.1:{port}/")

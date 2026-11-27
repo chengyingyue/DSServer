@@ -9,6 +9,7 @@ from typing import Any
 CHAT_KIND = "chat"
 SAVE_KIND = "save"
 OTHER_KIND = "other"
+FAILURE_KIND = "failure"
 RENAME_KIND = "rename"
 FOLDER_KIND = "folder"
 RENDER_NORMAL = "normal"

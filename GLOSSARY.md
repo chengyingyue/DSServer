@@ -28,6 +28,10 @@ _Avoid_: system prompt, hidden prompt, boilerplate；系统提示词、隐藏提
 One line in the exchange log (`exchanges.jsonl`). A Record is one of several kinds; a chat Exchange is one kind, and a Conversation rename and a Conversation Folder op are others.
 _Avoid_: entry, event, row；条目、事件
 
+**Failure Record**（失败记录）:
+A Record kind holding an Upstream error or a locally rejected request, with the raw response body and its source. It is never rendered into a Conversation.
+_Avoid_: error log, exception record；错误日志
+
 **Facts Store**（事实源 / 日志）:
 The append-only `exchanges.jsonl`. It is the single source of truth: every rendered artifact is reconstructed from it and can be discarded and rebuilt. Nothing else may hold authoritative state.
 _Avoid_: database, state file, source；数据库、状态文件
@@ -87,3 +91,15 @@ _Avoid_: token count, usage；token 数、用量
 **Usage**（用量）:
 The token counts reported by the Upstream in a response. The authoritative measurement, distinct from a Token Estimate.
 _Avoid_: token estimate, count；估算、token 数
+
+**Rate Limit**（限流）:
+The Bridge's pre-forward admission check on a Request, based on what it has admitted in the current window. Distinct from quotas enforced by the Upstream.
+_Avoid_: throttle, budget, 步数
+
+**Request Rate**（请求速率）:
+The number of Requests the Bridge has admitted within the current window, measured before forwarding rather than reported by the Upstream.
+_Avoid_: step, turn, RPM
+
+**Input Token Rate**（输入 token 速率）:
+The Bridge's local estimate of input tokens admitted within the current window, computed before forwarding. Distinct from Usage, which the Upstream reports after the fact.
+_Avoid_: prompt tokens, TPM

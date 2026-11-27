@@ -4,6 +4,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .ratelimit import RateLimit
+
 DEFAULT_DEEP_PATHS: tuple[str, ...] = ("/chat/completions", "/v1/chat/completions")
 TOKENIZER_LABEL = "deepseek_v4"
 
@@ -33,6 +35,7 @@ class Config:
     store_dir: Path = field(default_factory=lambda: Path("data"))
     keep_raw_sse: bool = True
     header_whitelist: list[str] = field(default_factory=lambda: list(DEFAULT_HEADER_WHITELIST))
+    rate_limits: dict[str, RateLimit] = field(default_factory=dict)
 
     def port_for(self, env: str) -> int:
         return self.test_port if env == "test" else self.port
@@ -86,4 +89,18 @@ def load_config(path: str | Path = "config.toml") -> Config:
         store_dir=Path(data.get("store_dir", "data")),
         keep_raw_sse=bool(data.get("keep_raw_sse", True)),
         header_whitelist=list(data.get("header_whitelist", DEFAULT_HEADER_WHITELIST)),
+        rate_limits=_load_rate_limits(data.get("rate_limits")),
     )
+
+
+def _load_rate_limits(value: object) -> dict[str, RateLimit]:
+    if not isinstance(value, dict):
+        return {}
+    limits: dict[str, RateLimit] = {}
+    for model, raw in value.items():
+        if not isinstance(raw, dict):
+            continue
+        rpm, tpm = raw.get("rpm"), raw.get("tpm")
+        if isinstance(rpm, int) and isinstance(tpm, int) and rpm > 0 and tpm > 0:
+            limits[str(model)] = RateLimit(rpm=rpm, tpm=tpm)
+    return limits

@@ -44,6 +44,7 @@ from .markdown import (
 )
 from .models import (
     CHAT_KIND,
+    FAILURE_KIND,
     OTHER_KIND,
     RENDER_MODES,
     RENDER_PLAIN_CODE,
@@ -55,6 +56,7 @@ from .models import (
     build_rename,
     new_id,
 )
+from .ratelimit import Decision, RateLimiter
 from .store import Store
 from .stream import StreamResult, tee_sse
 from .tokens import (
@@ -88,6 +90,25 @@ SAVE_PATH = "/save/chat/completions"
 SAVE_ALIAS_PATH = "/save"
 SAVE_MARKER = "saved"
 UPLOAD_LIMIT_MESSAGE = f"file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
+
+
+def _rate_limit_error(decision: Decision) -> dict[str, Any]:
+    reason = decision.reason or "rate_limit"
+    limit = decision.limit
+    ceiling = f"{limit.rpm}/min" if reason == "rpm" and limit else (
+        f"{limit.tpm:,} tokens/min" if limit else "limit"
+    )
+    return {
+        "error": {
+            "message": (
+                f"DSServer rate limit: {reason} ceiling {ceiling} exceeded; "
+                f"retry after {decision.retry_after}s"
+            ),
+            "type": "rate_limit_error",
+            "code": reason,
+            "retry_after": decision.retry_after,
+        }
+    }
 
 
 def _save_reply(messages: list[dict[str, Any]], tokens: int | None) -> str:
@@ -190,8 +211,10 @@ def create_app(
     config: Config,
     upstream_transport: httpx.AsyncBaseTransport | None = None,
     token_counter: Counter | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
     counter = token_counter if token_counter is not None else TokenCounter(config.tokenizer_dir)
+    limiter = rate_limiter if rate_limiter is not None else RateLimiter(config.rate_limits)
     client = httpx.AsyncClient(
         base_url=config.upstream_base_url,
         transport=upstream_transport,
@@ -270,6 +293,49 @@ def create_app(
             {"method": request.method, "path": request.url.path},
             {"status": status},
             {"latency_ms": latency_ms, "upstream": upstream_host},
+        )
+        await persist(record.to_dict(), markdown=False)
+
+    async def record_failure(
+        request: Request,
+        chat_request: ChatRequest | None,
+        status: int,
+        raw: bytes,
+        latency: int,
+        *,
+        source: str,
+        dimension: str | None = None,
+        retry_after: int | None = None,
+        estimated_input_tokens: int | None = None,
+    ) -> None:
+        request_dict: dict[str, Any] = {
+            "method": request.method,
+            "path": request.url.path,
+        }
+        if chat_request is not None:
+            request_dict.update({
+                "model": chat_request.model,
+                "stream": chat_request.stream,
+                "messages": chat_request.messages,
+            })
+        response: dict[str, Any] = {
+            "status": status,
+            "body": raw.decode("utf-8", errors="replace"),
+            "source": source,
+        }
+        meta: dict[str, Any] = {"latency_ms": latency, "upstream": upstream_host}
+        if dimension is not None:
+            meta["limit_dimension"] = dimension
+        if retry_after is not None:
+            meta["retry_after"] = retry_after
+        if estimated_input_tokens is not None:
+            meta["estimated_input_tokens"] = estimated_input_tokens
+        record = build_exchange(
+            FAILURE_KIND,
+            build_client_info(request.headers, config.header_whitelist),
+            request_dict,
+            response,
+            meta,
         )
         await persist(record.to_dict(), markdown=False)
 
@@ -808,6 +874,33 @@ def create_app(
             except (ValueError, TypeError):
                 chat_request = None
 
+        estimated_input: int | None = None
+        if chat_request is not None:
+            try:
+                estimated_input = count_messages(chat_request.messages, counter)
+            except TokenError:
+                estimated_input = None
+            decision = limiter.admit(chat_request.model, estimated_input)
+            if not decision.allowed:
+                payload = _rate_limit_error(decision)
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                await record_failure(
+                    request,
+                    chat_request,
+                    429,
+                    raw,
+                    0,
+                    source="local",
+                    dimension=decision.reason,
+                    retry_after=decision.retry_after,
+                    estimated_input_tokens=estimated_input,
+                )
+                return JSONResponse(
+                    payload,
+                    status_code=429,
+                    headers={"retry-after": str(decision.retry_after)},
+                )
+
         started = time.perf_counter()
         upstream_request = client.build_request(
             request.method,
@@ -864,6 +957,20 @@ def create_app(
                 status_code=status,
                 headers=response_headers,
             )
+
+        if chat_request is not None and not (200 <= status < 300):
+            raw = await _read_raw(upstream_response)
+            headers = _forward_response_headers(upstream_response.headers)
+            await record_failure(
+                request,
+                chat_request,
+                status,
+                raw,
+                latency_ms(),
+                source="upstream",
+                estimated_input_tokens=estimated_input,
+            )
+            return Response(content=raw, status_code=status, headers=headers)
 
         await record_other(request, status, latency_ms())
         return _passthrough(upstream_response)

@@ -1,0 +1,36 @@
+# Gemini instance: admitted traffic to Google AI Studio with per-model limits.
+# Run: uv run dsserver serve --config config-gemini.toml --env prod
+# See docs/adr/0007-gemini-admission-control.md for why this instance is not transparent.
+
+upstream_base_url = "https://generativelanguage.googleapis.com"
+bind = "127.0.0.1"
+port = 8788
+test_port = 8789
+smart_zone_tokens = 150000
+deep_paths = ["/v1beta/openai/chat/completions"]
+store_dir = "data-gemini"
+keep_raw_sse = true
+
+# Ceilings are deliberately below the provider's published limits:
+# 250K TPM -> 180K TPM; 5 RPM -> 4 RPM; 15 RPM -> 12 RPM.
+# The estimate comes from the DeepSeek tokenizer (see ratelimit.py), so the
+# margin absorbs both tokenizer drift and output tokens (Google counts both).
+[rate_limits."gemini-3.6-flash"]
+rpm = 4
+tpm = 180000
+
+[rate_limits."gemini-3.8-flash"]
+rpm = 4
+tpm = 180000
+
+[rate_limits."gemini-4-hydrogen"]
+rpm = 4
+tpm = 180000
+
+[rate_limits."gemini-3-flash-preview"]
+rpm = 4
+tpm = 180000
+
+[rate_limits."gemini-3.5-flash-lite"]
+rpm = 12
+tpm = 180000

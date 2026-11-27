@@ -124,7 +124,7 @@ async def test_non_chat_request_is_recorded_as_metadata_only(config):
     assert record["meta"]["latency_ms"] >= 0
 
 
-async def test_failed_chat_is_recorded_as_metadata_only(config):
+async def test_failed_chat_is_recorded_with_body(config):
     def handler(request: httpx.Request) -> httpx.Response:
         return streaming_response(429, b'{"error": "rate limited"}')
 
@@ -133,9 +133,11 @@ async def test_failed_chat_is_recorded_as_metadata_only(config):
         response = await client.post("/chat/completions", json=CHAT_REQUEST)
 
     assert response.status_code == 429
+    assert response.text == '{"error": "rate limited"}'
     record = read_records(config)[0]
-    assert record["kind"] == "other"
-    assert record["response"] == {"status": 429}
+    assert record["kind"] == "failure"
+    assert record["response"]["status"] == 429
+    assert record["response"]["body"] == '{"error": "rate limited"}'
 
 
 async def test_concurrent_writes_do_not_corrupt_the_log(config):
