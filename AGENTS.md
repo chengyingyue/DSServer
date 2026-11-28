@@ -11,6 +11,9 @@ Orient yourself before starting work:
 - Baseline: run `git status` and `uv run python scripts/check.py` before changing
   code; surface a red baseline before building on it. If `uv` is not on PATH,
   use `.venv/Scripts/python.exe scripts/check.py` instead.
+  When check.py exits nonzero in an agent session, read the section headers:
+  a safe-delete refusal for pytest temp cleanup is a sandbox artifact, not a
+  code failure.
 
 ## Local server
 
