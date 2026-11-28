@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from dsserver.markdown import display_text
 from dsserver.tokens import (
     IMAGE_PART_TOKEN_ESTIMATE,
     TokenInputError,
@@ -280,6 +281,39 @@ def test_count_request_counts_image_parts_without_a_type_field():
     }
 
     assert count_request([untyped], FakeTokenCounter()) == IMAGE_PART_TOKEN_ESTIMATE
+
+
+IMAGE_PART_SHAPES = [
+    (
+        "typed part",
+        [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}}],
+    ),
+    ("untyped part", [{"image_url": {"url": "data:image/jpeg;base64,AAAA"}}]),
+    (
+        "typed dict content",
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+    ),
+    ("untyped dict content", {"image_url": {"url": "data:image/jpeg;base64,AAAA"}}),
+]
+
+NON_IMAGE_CONTENT = [
+    "plain text",
+    [{"type": "text", "text": "plain text"}],
+    {"type": "text", "text": "plain text"},
+]
+
+
+def test_image_part_shapes_are_hidden_and_charged():
+    # A shape the renderer hides must also carry a token allowance. Without
+    # this guard the two predicates can drift and TPM admission goes blind.
+    counter = FakeTokenCounter()
+    for label, content in IMAGE_PART_SHAPES:
+        message = {"role": "user", "content": content}
+        assert count_request([message], counter) >= IMAGE_PART_TOKEN_ESTIMATE, label
+        assert "data:image" not in display_text(content), label
+    for content in NON_IMAGE_CONTENT:
+        message = {"role": "user", "content": content}
+        assert count_request([message], counter) == count_messages([message], counter)
 
 
 async def test_token_endpoint_counts_markdown(config):

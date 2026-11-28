@@ -1,0 +1,44 @@
+# Gemini admission diagnostics
+
+Use this when a request through the Gemini Bridge (8788) is rejected with a
+local 429, or when the local Token Estimate looks far below Google's Usage.
+
+The image bytes are not the problem: the Bridge forwards the request body
+unchanged and the Upstream's `prompt_tokens` is authoritative. Check the local
+accounting first (ADR 0009).
+
+## Recompute one exchange
+
+From the repo root:
+
+```bash
+.venv/Scripts/python.exe -c "
+import json,pathlib
+from tokenizers import Tokenizer
+from dsserver.tokens import count_request, count_messages
+class C:
+    def __init__(s,t): s.t=t
+    def count(s,x): return len(s.t.encode(x,add_special_tokens=False).ids)
+c=C(Tokenizer.from_file('data-gemini/tokenizers/deepseek_v4/tokenizer.json'))
+recs=[json.loads(l) for l in pathlib.Path('data-gemini/exchanges.jsonl').read_text(encoding='utf-8').splitlines()]
+r=recs[179]; req=r['request']
+print('old',count_messages(req['messages'],c),'new',count_request(req['messages'],c,req.get('tools')),'google',r['response']['usage']['prompt_tokens'])"
+```
+
+For the recorded 2026-11-28 screenshot exchange the numbers are
+`old 114572 / new 142743 / google 148865`: the gap drops from ~34K to ~6K once
+tool definitions and a bounded allowance per Image Part are counted. Treat
+those numbers as a worked example, not an assertion for other records.
+
+`old` uses `count_messages()` (text only); `new` uses `count_request()` (text +
+tool definitions + `IMAGE_PART_TOKEN_ESTIMATE` per Image Part). A large `new`
+vs `google` gap means the local estimate is still blind to part of the request;
+a small gap means the failure is elsewhere.
+
+## Failure records
+
+Filter `data-gemini/exchanges.jsonl` for `kind == "failure"`. The relevant
+fields are `retry_after` and `estimated_input_tokens`. A retry that still gets
+429 before the reported `retry_after` elapsed means the wait was computed from
+the oldest event's expiry instead of the rolling window's actual admissibility
+(issue 02 in `.scratch/gemini-multimodal/`).
