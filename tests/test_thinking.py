@@ -108,6 +108,36 @@ async def test_streaming_request_is_sent_non_streaming_with_thinking_config(conf
     assert "reasoning_effort" not in body
 
 
+async def test_image_parts_survive_the_thinking_rewrite_verbatim(config):
+    messages = [
+        {"role": "system", "content": "be brief"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is this"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+            ],
+        },
+    ]
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return completion_handler("<thought>Look</thought>\n\nA calendar.")(request)
+
+    app = build_app(gemini_config(config), handler)
+    request = {**GEMINI_REQUEST, "messages": messages}
+    async with client_for(app) as client:
+        await client.post("/v1beta/openai/chat/completions", json=request)
+
+    sent = seen["body"]
+    assert isinstance(sent, dict)
+    assert sent["messages"] == messages
+
+    record = read_records(config)[0]
+    assert record["request"]["messages"] == messages
+
+
 async def test_replayed_sse_contains_reasoning_delta(config):
     app = build_app(gemini_config(config), completion_handler("<thought>Compute 17*23</thought>\n\n391."))
     async with client_for(app) as client:

@@ -1,6 +1,80 @@
 from __future__ import annotations
 
+import hashlib
+import json
+
+from dsserver.markdown import conversation_key
+
 from .conftest import build_app, chat_response, client_for, conversation_files, sequence_handler
+
+
+def test_image_bytes_do_not_change_conversation_key():
+    with_small = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is this"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+            ],
+        }
+    ]
+    with_large = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is this"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "A" * 5000}},
+            ],
+        }
+    ]
+
+    # The payload must not participate in identity: same text, different bytes.
+    assert conversation_key(with_small) == conversation_key(with_large)
+
+
+def test_untyped_image_part_has_the_same_identity_as_a_typed_one():
+    typed = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]
+    untyped = [{"role": "user", "content": [{"image_url": {"url": "x"}}]}]
+
+    assert conversation_key(untyped) == conversation_key(typed)
+
+
+def test_text_only_list_content_keeps_its_historical_signature():
+    # Old logs stored list content verbatim, so re-keying them would replay
+    # history into new Conversations. Only image-bearing content changes.
+    text_only = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    historical_basis = json.dumps(
+        {
+            "system": None,
+            "user": ["user", json.dumps(text_only[0]["content"], ensure_ascii=False, sort_keys=True)],
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert conversation_key(text_only) == hashlib.sha1(historical_basis.encode("utf-8")).hexdigest()
+
+
+def test_image_only_message_has_a_stable_key():
+    first = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]
+    second = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "y"}}]}]
+
+    assert conversation_key(first) == conversation_key(second)
+
+
+async def test_image_only_title_uses_placeholder(config):
+    app = build_app(config, sequence_handler([chat_response("ok")]))
+    request = {
+        "model": "deepseek-flash",
+        "messages": [
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}
+        ],
+    }
+    async with client_for(app) as client:
+        await client.post("/chat/completions", json=request)
+
+    text = conversation_files(config)[0].read_text(encoding="utf-8")
+    assert "[图片]" in text
+    assert 'data:image' not in text
 
 
 async def test_repeated_history_is_grouped_into_one_conversation(config):

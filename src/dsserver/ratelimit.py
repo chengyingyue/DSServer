@@ -70,15 +70,41 @@ class RateLimiter:
             events.popleft()
 
         if len(events) + 1 > limit.rpm:
-            return Decision(False, "rpm", self._retry_after(events, now), limit)
+            retry_after = self._retry_after(events, now, input_tokens, limit)
+            return Decision(False, "rpm", retry_after, limit)
         if input_tokens is not None and sum(value for _, value in events) + input_tokens > limit.tpm:
-            return Decision(False, "tpm", self._retry_after(events, now), limit)
+            retry_after = self._retry_after(events, now, input_tokens, limit)
+            return Decision(False, "tpm", retry_after, limit)
 
         events.append((now, input_tokens or 0))
         return Decision(allowed=True)
 
     @staticmethod
-    def _retry_after(events: deque[tuple[float, int]], now: float) -> int:
+    def _retry_after(
+        events: deque[tuple[float, int]],
+        now: float,
+        input_tokens: int | None,
+        limit: RateLimit,
+    ) -> int:
+        """Wait until the window can actually admit this request.
+
+        Expiring only the oldest event is not enough: on a large request the
+        remaining events can still exceed the TPM ceiling. Walk the prefix of
+        events that must leave, and take the first point where both the RPM and
+        TPM checks would pass.
+        """
         if not events:
             return 1
-        return max(1, math.ceil(events[0][0] + WINDOW_SECONDS - now))
+        need = input_tokens or 0
+        total = sum(value for _, value in events)
+        running = 0
+        for count, (timestamp, value) in enumerate(events, start=1):
+            running += value
+            remaining = total - running
+            if len(events) - count + 1 > limit.rpm:
+                continue
+            if remaining + need > limit.tpm:
+                continue
+            return max(1, math.ceil(timestamp + WINDOW_SECONDS - now))
+        # Even an empty window cannot fit this request: wait a full window.
+        return math.ceil(WINDOW_SECONDS)

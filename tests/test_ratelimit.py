@@ -57,6 +57,43 @@ def test_tpm_ceiling_counts_estimated_tokens():
     assert denied.reason == "tpm"
 
 
+def test_retry_after_skips_past_events_that_still_leave_too_much_usage():
+    now = [1000.0]
+    limiter = RateLimiter({"m": RateLimit(rpm=10, tpm=10)}, clock=lambda: now[0])
+
+    assert limiter.admit("m", 4).allowed is True
+    now[0] += 10.0
+    assert limiter.admit("m", 4).allowed is True
+    now[0] += 10.0
+    assert limiter.admit("m", 2).allowed is True
+    now[0] += 5.0
+
+    denied = limiter.admit("m", 5)
+    assert denied.allowed is False
+    assert denied.reason == "tpm"
+    # Expiring only the oldest 4 tokens leaves 6 in the window, which still
+    # cannot fit 5 more. The second event leaves at +70s, i.e. 45s from now.
+    assert denied.retry_after == 45
+    now[0] += denied.retry_after
+    assert limiter.admit("m", 5).allowed is True
+
+
+def test_retry_after_accounts_for_rpm_and_tpm_together():
+    now = [1000.0]
+    limiter = RateLimiter({"m": RateLimit(rpm=2, tpm=100)}, clock=lambda: now[0])
+
+    assert limiter.admit("m", 10).allowed is True
+    now[0] += 5.0
+    assert limiter.admit("m", 10).allowed is True
+    now[0] += 5.0
+    denied = limiter.admit("m", 10)
+    assert denied.allowed is False
+    assert denied.reason == "rpm"
+    assert denied.retry_after == 50
+    now[0] += denied.retry_after
+    assert limiter.admit("m", 10).allowed is True
+
+
 def test_unconfigured_model_is_allowed():
     limiter = RateLimiter({"m": RateLimit(rpm=1, tpm=1)}, clock=lambda: 0.0)
     assert limiter.admit("other", 999).allowed is True

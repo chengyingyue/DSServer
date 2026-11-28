@@ -8,12 +8,16 @@ A personal Python server that sits between the AI app the owner actually uses an
 The Python HTTP server that sits between the Client and the Upstream, intercepting their traffic to observe, filter, modify, and persist conversations.
 _Avoid_: proxy, gateway, middleware；代理、网关、中间件
 
+**Bridge Instance**（Bridge 实例）:
+One running Bridge with its own config, port, and Facts Store. The Gemini instance and the DeepSeek instance are separate Bridges, not two modes of one server.
+_Avoid_: deployment, profile, server；部署、配置档、服务器
+
 **Client**（客户端）:
 Any OpenAI-compatible application the owner chooses to point at the Bridge. The Bridge is not built for one specific app; each Client is simply an OpenAI-format caller whose base URL has been redirected.
 _Avoid_: app, frontend, UI；应用、前端、界面
 
 **Upstream**（上游）:
-The LLM provider API that ultimately serves model responses. Currently DeepSeek, in OpenAI-compatible mode.
+The LLM provider API that ultimately serves model responses. Either DeepSeek or Gemini, each reached through its OpenAI-compatible endpoint by a separate Bridge instance.
 _Avoid_: backend, AI server, model server；后端、模型服务
 
 **Exchange**（交换）:
@@ -23,6 +27,14 @@ _Avoid_: transaction, call, round-trip；交易、调用、往返
 **Injected Prompt**（注入提示词）:
 The content the Client adds to a request before sending it (system messages, persona, retrieved context), as opposed to what the human types. The owner wants to read these to learn prompt engineering.
 _Avoid_: system prompt, hidden prompt, boilerplate；系统提示词、隐藏提示词、模板
+
+**Image Part**（图片 part）:
+A content part carrying image bytes in a data URL. The Bridge treats it as opaque payload: it neither decodes nor rewrites it, leaving interpretation to the Upstream.
+_Avoid_: attachment, vision input；附件、视觉输入
+
+**Native Multimodal**（原生多模态）:
+An Upstream model's ability to interpret an Image Part in the same request as text. A model property, not a Bridge feature: the Bridge's OpenAI-compatible forwarding already exposes it.
+_Avoid_: multimodal bridge, image support；多模态桥接、图片支持
 
 **Record**（记录）:
 One line in the exchange log (`exchanges.jsonl`). A Record is one of several kinds; a chat Exchange is one kind, and a Conversation rename and a Conversation Folder op are others.
@@ -85,7 +97,7 @@ The span of context within which the model still reasons sharply, expressed as a
 _Avoid_: context window, max tokens；上下文窗口、最大 token
 
 **Token Estimate**（token 估算）:
-A locally computed token count for text or a file, produced with the Upstream's tokenizer. It estimates message content only; the **Usage** reported by the Upstream is authoritative.
+A locally computed token count for message text, tool definitions, and an approximate allowance for Image Parts, produced with the DeepSeek tokenizer. It is approximate; the **Usage** reported by the Upstream is authoritative.
 _Avoid_: token count, usage；token 数、用量
 
 **Usage**（用量）:
@@ -93,7 +105,7 @@ The token counts reported by the Upstream in a response. The authoritative measu
 _Avoid_: token estimate, count；估算、token 数
 
 **Rate Limit**（限流）:
-The Bridge's pre-forward admission check on a Request, based on what it has admitted in the current window. Distinct from quotas enforced by the Upstream.
+The Bridge's pre-forward admission check on a Request, based on what it has admitted in the current window. Distinct from quotas enforced by the Upstream. A refusal reports `retry-after` as the wait until the window can admit this request again, not merely until its oldest event expires.
 _Avoid_: throttle, budget, 步数
 
 **Request Rate**（请求速率）:

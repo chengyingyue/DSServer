@@ -19,6 +19,65 @@ SECTION_LABELS = {
     "tool": "Tool",
 }
 
+IMAGE_PLACEHOLDER = "[图片]"
+
+
+def is_image_part(part: Any) -> bool:
+    """Shared Image Part predicate for rendering and token accounting."""
+    return isinstance(part, dict) and (
+        part.get("type") == "image_url" or part.get("image_url") is not None
+    )
+
+
+def _has_image_part(content: list[Any]) -> bool:
+    return any(is_image_part(part) for part in content)
+
+
+def reply_text(content: Any) -> str:
+    """Text to echo in a Save-only reply. Only image-bearing content changes."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if not _has_image_part(content):
+            return ""
+        texts = [
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        ]
+        return "\n".join(texts) if texts else IMAGE_PLACEHOLDER
+    if is_image_part(content):
+        return IMAGE_PLACEHOLDER
+    return ""
+
+
+def display_text(content: Any) -> str:
+    """Human-visible text of a message, without image bytes.
+
+    Content with no Image Parts keeps its historical signature so old logs
+    replay into the same Conversations. Image Parts are opaque payload: for
+    messages carrying them, only text parts contribute, and an image-only
+    message gets a stable placeholder.
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if not _has_image_part(content):
+            return json.dumps(content, ensure_ascii=False, sort_keys=True)
+        texts = [
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        ]
+        return "\n".join(texts) if texts else IMAGE_PLACEHOLDER
+    if is_image_part(content):
+        return IMAGE_PLACEHOLDER
+    return json.dumps(content, ensure_ascii=False, sort_keys=True)
+
 
 def _content_text(content: Any) -> str:
     if content is None:
@@ -29,7 +88,7 @@ def _content_text(content: Any) -> str:
 
 
 def _signature(message: dict[str, Any]) -> tuple[str, str]:
-    return (str(message.get("role", "")), _content_text(message.get("content")))
+    return (str(message.get("role", "")), display_text(message.get("content")))
 
 
 def _first_with_role(msgs: list[dict[str, Any]], role: str) -> dict[str, Any] | None:
@@ -79,7 +138,7 @@ def truncate_title(text: str) -> str:
 
 
 def _user_text(message: dict[str, Any] | None) -> str:
-    return _content_text(message.get("content")).strip() if message else ""
+    return display_text(message.get("content")).strip() if message else ""
 
 
 def _is_saved(record: dict[str, Any]) -> bool:
@@ -495,7 +554,7 @@ def render_conversation(conversation: Conversation, smart_zone: int = 150000) ->
             role = str(message.get("role", ""))
             label = SECTION_LABELS.get(role, role or "Message")
             lines.extend([f"### {label}", ""])
-            text = _content_text(message.get("content"))
+            text = display_text(message.get("content"))
             if text:
                 lines.extend(["```", text, "```"])
             lines.append("")

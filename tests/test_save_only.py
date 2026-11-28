@@ -11,6 +11,7 @@ from .conftest import (
     sequence_handler,
 )
 from dsserver.markdown import ConversationIndex
+from dsserver.tokens import IMAGE_PART_TOKEN_ESTIMATE
 from dsserver.models import (
     CHAT_KIND,
     SAVE_KIND,
@@ -81,7 +82,7 @@ async def test_save_without_user_message_returns_plain_marker(config):
     assert response.json()["choices"][0]["message"]["content"] == "saved · 2 tokens"
 
 
-async def test_save_with_non_text_user_content_returns_plain_marker(config):
+async def test_save_with_an_image_only_message_echoes_a_placeholder(config):
     app = build_app(config, _no_upstream)
     request = {
         "messages": [
@@ -91,7 +92,30 @@ async def test_save_with_non_text_user_content_returns_plain_marker(config):
     async with client_for(app) as client:
         response = await client.post("/save", json=request)
 
-    assert response.json()["choices"][0]["message"]["content"] == "saved · 0 tokens"
+    assert response.json()["choices"][0]["message"]["content"] == (
+        f"[图片]\nsaved · {IMAGE_PART_TOKEN_ESTIMATE:,} tokens"
+    )
+
+
+async def test_save_with_text_and_an_image_echoes_only_the_text(config):
+    app = build_app(config, _no_upstream)
+    request = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "看一下这张图"},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+                ],
+            }
+        ],
+    }
+    async with client_for(app) as client:
+        response = await client.post("/save", json=request)
+
+    content = response.json()["choices"][0]["message"]["content"]
+    assert content.startswith("看一下这张图\nsaved · ")
+    assert "data:image" not in content
 
 
 async def test_saved_conversation_appears_in_markdown(config):

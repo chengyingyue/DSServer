@@ -15,7 +15,7 @@ import httpx
 from tokenizers import Tokenizer
 
 from .config import TOKENIZER_LABEL
-from .markdown import smart_zone_percent
+from .markdown import is_image_part, smart_zone_percent
 
 TOKENIZER_URL = "https://cdn.deepseek.com/api-docs/deepseek_v4_tokenizer.zip"
 TOKENIZER_SHA256 = "89085F12EF79460AC5F66D1119325DDFC694B4AB209D80BBD81D35F081DC9614"
@@ -24,6 +24,9 @@ TOKENIZER_FILENAME = "tokenizer.json"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 JSON_SUFFIXES = {".json", ".jsonl"}
 KNOWN_SUFFIXES = {".md", ".markdown", ".txt", ".json", ".jsonl"}
+# Bounded allowance per Image Part. Google charges by image tiles, not by the
+# base64 payload; this is deliberately approximate and Usage stays authoritative.
+IMAGE_PART_TOKEN_ESTIMATE = 4096
 
 _DOWNLOAD_LOCK = threading.Lock()
 
@@ -307,3 +310,30 @@ def estimate_upload(
 
 def count_messages(messages: list[dict[str, Any]], counter: Counter) -> int:
     return counter.count(messages_text(messages))
+
+
+def _image_part_count(messages: list[dict[str, Any]]) -> int:
+    count = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if is_image_part(part):
+                    count += 1
+        elif is_image_part(content):
+            count += 1
+    return count
+
+
+def count_request(
+    messages: list[dict[str, Any]],
+    counter: Counter,
+    tools: Any = None,
+) -> int:
+    """Estimate a whole chat request: text, tool definitions, and image parts."""
+    tokens = count_messages(messages, counter)
+    if tools:
+        tokens += counter.count(json.dumps(tools, ensure_ascii=False, sort_keys=True))
+    return tokens + _image_part_count(messages) * IMAGE_PART_TOKEN_ESTIMATE

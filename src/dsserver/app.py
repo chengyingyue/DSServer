@@ -35,6 +35,7 @@ from .gui import INDEX_HTML
 from .markdown import (
     Conversation,
     ConversationIndex,
+    reply_text,
     render_conversation,
     smart_zone_limit_label,
     smart_zone_percent,
@@ -67,7 +68,7 @@ from .tokens import (
     TokenError,
     TokenInputError,
     TokenizerUnavailable,
-    count_messages,
+    count_request,
     estimate_upload,
 )
 from .work import WorkCopyError, WorkStore
@@ -117,9 +118,9 @@ def _save_reply(messages: list[dict[str, Any]], tokens: int | None) -> str:
     for message in reversed(messages):
         if message.get("role") != "user":
             continue
-        content = message.get("content")
-        if isinstance(content, str):
-            return f"{content}\n{marker}"
+        text = reply_text(message.get("content"))
+        if text:
+            return f"{text}\n{marker}"
         break
     return marker
 
@@ -824,7 +825,9 @@ def create_app(
             return JSONResponse({"error": "invalid chat request"}, status_code=400)
 
         try:
-            tokens = await asyncio.to_thread(count_messages, chat_request.messages, counter)
+            tokens = await asyncio.to_thread(
+                count_request, chat_request.messages, counter, chat_request.tools
+            )
         except (TokenError, OSError) as error:
             print(f"[save] token estimate unavailable: {error}", file=sys.stderr, flush=True)
             tokens = None
@@ -878,7 +881,9 @@ def create_app(
         estimated_input: int | None = None
         if chat_request is not None:
             try:
-                estimated_input = count_messages(chat_request.messages, counter)
+                estimated_input = count_request(
+                    chat_request.messages, counter, chat_request.tools
+                )
             except TokenError:
                 estimated_input = None
             decision = limiter.admit(chat_request.model, estimated_input)

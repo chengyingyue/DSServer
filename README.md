@@ -169,8 +169,10 @@ defines limits per model under `[rate_limits."<model>"]`. Defaults are 4 RPM /
 180K TPM for Flash models and 12 RPM / 180K TPM for Flash-Lite. A rejected
 request is answered locally with an OpenAI-compatible 429 (`retry-after`
 header); it never reaches Google. Input tokens are estimated with the DeepSeek
-tokenizer, so the ceilings leave a deliberate margin. Its test port is 8790,
-so no port is shared with the DeepSeek instance (8787 / 8789).
+tokenizer over message text and tool definitions, plus a fixed allowance per
+image part, so the ceilings leave a deliberate margin. The `retry-after` value
+is the real wait until the rolling window can admit the request. Its test port
+is 8790, so no port is shared with the DeepSeek instance (8787 / 8789).
 
 To use it, point a Client's Gemini endpoint at
 `http://127.0.0.1:8788/v1beta/openai/chat/completions`. To roll back, point the

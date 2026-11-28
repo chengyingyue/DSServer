@@ -5,8 +5,10 @@ import json
 import pytest
 
 from dsserver.tokens import (
+    IMAGE_PART_TOKEN_ESTIMATE,
     TokenInputError,
     count_messages,
+    count_request,
     decode_text,
     estimate_upload,
     extract_json_text,
@@ -235,6 +237,49 @@ def test_count_messages_counts_whole_context():
     ]
 
     assert count_messages(messages, FakeTokenCounter()) == 3
+
+
+def test_count_request_includes_tool_definitions():
+    messages = [{"role": "user", "content": "hello"}]
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "Read", "description": "read a file from disk"},
+        }
+    ]
+
+    assert count_request(messages, FakeTokenCounter()) == 1
+    assert count_request(messages, FakeTokenCounter(), tools) > 1
+
+
+def test_count_request_charges_a_fixed_allowance_per_image_part():
+    small = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+        ],
+    }
+    large = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "A" * 10000}},
+        ],
+    }
+
+    assert count_request([small], FakeTokenCounter()) == 1 + IMAGE_PART_TOKEN_ESTIMATE
+    assert count_request([large], FakeTokenCounter()) == count_request([small], FakeTokenCounter())
+    assert count_request([small, small], FakeTokenCounter()) == 2 + 2 * IMAGE_PART_TOKEN_ESTIMATE
+
+
+def test_count_request_counts_image_parts_without_a_type_field():
+    untyped = {
+        "role": "user",
+        "content": [{"image_url": {"url": "data:image/jpeg;base64,AAAA"}}],
+    }
+
+    assert count_request([untyped], FakeTokenCounter()) == IMAGE_PART_TOKEN_ESTIMATE
 
 
 async def test_token_endpoint_counts_markdown(config):
