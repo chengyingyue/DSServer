@@ -5,9 +5,18 @@ session needs to start, restart, stop or debug one.
 
 A background `dsserver` may still be bound to a port with an **older build** —
 restart it after code changes, and confirm it serves current code before
-debugging against it. The log line is not reliable; confirm readiness with
+debugging against it. Run `uv run python scripts/status.py` first: it prints
+each port's PID, process start time, a warning when the process predates the
+last commit, and the location plus tail of its log file. The log line is not
+reliable for readiness; confirm with
 `Invoke-WebRequest -UseBasicParsing http://127.0.0.1:<port>/`. Canonical port
 map: `README.md` §Configure.
+
+Console diagnostics (`prompt=`, `status=`, `est=`, `gap=`, and `[failure]`
+lines) are emitted by `log_chat_tokens` / `log_failure` in `src/dsserver/app.py`.
+Task Scheduler-launched processes have no console, so `start_persistent.py`
+redirects stdout/stderr to `dsserver-<label>-<env>.log` / `.err.log`; `__main__.py`
+forces UTF-8 on both streams.
 
 For a service that must survive agent tool calls, use
 `uv run python scripts/start_persistent.py --env prod` (uv fallback:

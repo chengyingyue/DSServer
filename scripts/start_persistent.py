@@ -27,6 +27,33 @@ def powershell(command: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def redirect_command(python: str, argument: str, log: Path, error: Path) -> str:
+    """Build the cmd.exe /c command that routes a child's output to log files.
+
+    Kept pure so a unit test can assert the PowerShell quoting and redirection
+    without launching Task Scheduler.
+    """
+    return (
+        f'/c ""{python}" {argument} >> "{log}" 2>> "{error}""'
+    )
+
+
+def scheduled_task_command(
+    task: str, wrapped: str, workdir: Path
+) -> str:
+    return "\n".join(
+        [
+            "$ErrorActionPreference = 'Stop'",
+            f"$action = New-ScheduledTaskAction -Execute 'cmd.exe' "
+            f"-Argument {ps_quote(wrapped)} -WorkingDirectory {ps_quote(str(workdir))}",
+            "$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)",
+            f"Register-ScheduledTask -TaskName {ps_quote(task)} -Action $action "
+            "-Trigger $trigger -Force | Out-Null",
+            f"Start-ScheduledTask -TaskName {ps_quote(task)}",
+        ]
+    )
+
+
 def main() -> None:
     if os.name != "nt":
         raise SystemExit("start_persistent.py supports Windows only")
@@ -46,18 +73,13 @@ def main() -> None:
     task = f"DSServerPersistent-{args.env}-{uuid.uuid4().hex[:8]}"
     config_arg = f'"{args.config}"' if " " in args.config else args.config
     argument = f"-m dsserver serve --config {config_arg} --env {args.env}"
-
-    command = "\n".join(
-        [
-            "$ErrorActionPreference = 'Stop'",
-            f"$action = New-ScheduledTaskAction -Execute {ps_quote(sys.executable)} "
-            f"-Argument {ps_quote(argument)} -WorkingDirectory {ps_quote(str(ROOT))}",
-            "$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)",
-            f"Register-ScheduledTask -TaskName {ps_quote(task)} -Action $action "
-            "-Trigger $trigger -Force | Out-Null",
-            f"Start-ScheduledTask -TaskName {ps_quote(task)}",
-        ]
-    )
+    label = Path(args.config).stem.replace("config", "dsserver")
+    log_path = ROOT / f"{label}-{args.env}.log"
+    error_path = ROOT / f"{label}-{args.env}.err.log"
+    # Task Scheduler has no console: route stdout/stderr to the same files
+    # restart.py uses, so the console diagnostics stay inspectable.
+    wrapped = redirect_command(sys.executable, argument, log_path, error_path)
+    command = scheduled_task_command(task, wrapped, ROOT)
 
     result = powershell(command)
     if result.returncode != 0:

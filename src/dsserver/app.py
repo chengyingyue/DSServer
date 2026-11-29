@@ -255,15 +255,20 @@ def create_app(
         if kind not in (CHAT_KIND, SAVE_KIND):
             return
         response = record.get("response") or {}
+        meta = record.get("meta") or {}
         usage = response.get("usage") or {}
         prompt = usage.get("prompt_tokens")
         completion = usage.get("completion_tokens")
         total = usage.get("total_tokens")
         if prompt is None and completion is None and total is None:
             return
-        model = (record.get("request") or {}).get("model") or "?"
-        latency = (record.get("meta") or {}).get("latency_ms")
+        request = record.get("request") or {}
+        model = request.get("model") or "?"
+        status = response.get("status")
+        latency = meta.get("latency_ms")
         parts = [f"[{kind}] {model}"]
+        if status is not None:
+            parts.append(f"status={status}")
         if prompt is not None:
             parts.append(f"prompt={prompt:,}")
         if completion is not None:
@@ -274,8 +279,50 @@ def create_app(
         if percent is not None:
             limit = smart_zone_limit_label(config.smart_zone_tokens)
             parts.append(f"ctx={prompt:,}/{limit} ({percent}%)")
+        estimated = meta.get("estimated_input_tokens")
+        if estimated is not None:
+            parts.append(f"est={estimated:,}")
+            if prompt is not None:
+                parts.append(f"gap={prompt - int(estimated):+,}")
+        finish = response.get("finish_reason")
+        if finish is not None:
+            parts.append(f"finish={finish}")
+        messages = request.get("messages")
+        if isinstance(messages, list):
+            parts.append(f"msgs={len(messages)}")
+        tools = request.get("tools")
+        if isinstance(tools, list) and tools:
+            parts.append(f"tools={len(tools)}")
+        if request.get("stream"):
+            parts.append("stream")
+        if meta.get("thinking_replay"):
+            parts.append("replay")
         if latency is not None:
             parts.append(f"{latency}ms")
+        print(" · ".join(parts), flush=True)
+
+    def log_failure(
+        status: int,
+        source: str,
+        raw: bytes,
+        latency: int,
+        chat_request: ChatRequest | None,
+        dimension: str | None,
+        retry_after: int | None,
+        estimated_input_tokens: int | None,
+    ) -> None:
+        model = chat_request.model if chat_request is not None else "?"
+        parts = [f"[failure] {model}", f"status={status}", f"source={source}"]
+        if dimension is not None:
+            parts.append(f"dim={dimension}")
+        if retry_after is not None:
+            parts.append(f"retry_after={retry_after}s")
+        if estimated_input_tokens is not None:
+            parts.append(f"est={estimated_input_tokens:,}")
+        parts.append(f"{latency}ms")
+        body = raw.decode("utf-8", errors="replace").strip().replace("\n", " ")
+        if body:
+            parts.append(f"body={body[:200]}")
         print(" · ".join(parts), flush=True)
 
     async def persist(record: dict[str, Any], markdown: bool) -> None:
@@ -339,6 +386,7 @@ def create_app(
             response,
             meta,
         )
+        log_failure(status, source, raw, latency, chat_request, dimension, retry_after, estimated_input_tokens)
         await persist(record.to_dict(), markdown=False)
 
     def select_conversations(raw_items: Any) -> list[Conversation] | JSONResponse:
@@ -959,7 +1007,12 @@ def create_app(
                 build_client_info(request.headers, config.header_whitelist),
                 chat_request.to_request_dict(request.url.path),
                 build_chat_response(status, result.usage, result.finish_reason, message),
-                {"latency_ms": elapsed, "upstream": upstream_host},
+                {
+                    "latency_ms": elapsed,
+                    "upstream": upstream_host,
+                    "estimated_input_tokens": estimated_input,
+                    "thinking_replay": True,
+                },
                 raw_sse=result.raw_sse if config.keep_raw_sse else None,
             )
             await persist(record.to_dict(), markdown=True)
@@ -984,7 +1037,11 @@ def create_app(
                 build_client_info(request.headers, config.header_whitelist),
                 chat_request.to_request_dict(request.url.path),
                 build_chat_response(status, usage, finish_reason, message),
-                {"latency_ms": elapsed, "upstream": upstream_host},
+                {
+                    "latency_ms": elapsed,
+                    "upstream": upstream_host,
+                    "estimated_input_tokens": estimated_input,
+                },
             )
             await persist(record.to_dict(), markdown=True)
             return Response(content=raw, status_code=status, headers=headers)
@@ -1005,7 +1062,11 @@ def create_app(
                     client_info,
                     request_dict,
                     build_chat_response(status, result.usage, result.finish_reason, message),
-                    {"latency_ms": latency_ms(), "upstream": upstream_host},
+                    {
+                        "latency_ms": latency_ms(),
+                        "upstream": upstream_host,
+                        "estimated_input_tokens": estimated_input,
+                    },
                     raw_sse=result.raw_sse if config.keep_raw_sse else None,
                 )
                 await persist(record.to_dict(), markdown=True)

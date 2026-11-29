@@ -38,6 +38,32 @@ async def test_console_prints_token_summary(config, capsys):
     assert "completion=15,000" in out
     assert "total=89,000" in out
     assert "ctx=74,000/100k (74%)" in out
+    assert "status=200" in out
+    assert "finish=stop" in out
+    assert "msgs=1" in out
+    assert "est=1" in out
+    assert "gap=+73,999" in out
+
+
+async def test_console_prints_failure_summary(config, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            stream=httpx.ByteStream(b'{"error":{"code":429,"message":"quota exceeded"}}'),
+        )
+
+    app = build_app(config, handler)
+    async with client_for(app) as client:
+        await client.post(
+            "/chat/completions", json={"messages": [{"role": "user", "content": "Hi"}]}
+        )
+
+    out = capsys.readouterr().out
+    assert "[failure]" in out
+    assert "status=429" in out
+    assert "source=upstream" in out
+    assert "est=1" in out
+    assert "quota exceeded" in out
 
 
 async def test_console_prints_for_streaming(config, capsys):

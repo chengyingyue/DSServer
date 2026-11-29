@@ -327,13 +327,46 @@ def _image_part_count(messages: list[dict[str, Any]]) -> int:
     return count
 
 
+def _tool_call_argument_text(messages: list[dict[str, Any]]) -> str:
+    """Collect function-call arguments, which the Upstream does charge for.
+
+    WorkBuddy also echoes a `reasoning` field on later turns. The Upstream
+    ignores that unknown field: in a recorded exchange carrying 12,146 tokens
+    of reasoning, the estimate gap against Usage was only 6,122. Counting it
+    would systematically over-estimate and reject admissible requests.
+    """
+    parts: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if isinstance(function, dict):
+                arguments = function.get("arguments")
+                if isinstance(arguments, str):
+                    parts.append(arguments)
+            elif isinstance(call.get("arguments"), str):
+                parts.append(call["arguments"])
+    return "\n".join(parts)
+
+
 def count_request(
     messages: list[dict[str, Any]],
     counter: Counter,
     tools: Any = None,
 ) -> int:
-    """Estimate a whole chat request: text, tool definitions, and image parts."""
+    """Estimate a whole chat request: text, call arguments, tools, images.
+
+    The Client may echo a `reasoning` field from earlier turns; it is not
+    counted because the Upstream ignores it (see `_tool_call_argument_text`).
+    """
     tokens = count_messages(messages, counter)
+    tokens += counter.count(_tool_call_argument_text(messages))
     if tools:
         tokens += counter.count(json.dumps(tools, ensure_ascii=False, sort_keys=True))
     return tokens + _image_part_count(messages) * IMAGE_PART_TOKEN_ESTIMATE

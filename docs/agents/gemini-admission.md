@@ -31,9 +31,21 @@ tool definitions and a bounded allowance per Image Part are counted. Treat
 those numbers as a worked example, not an assertion for other records.
 
 `old` uses `count_messages()` (text only); `new` uses `count_request()` (text +
-tool definitions + `IMAGE_PART_TOKEN_ESTIMATE` per Image Part). A large `new`
-vs `google` gap means the local estimate is still blind to part of the request;
-a small gap means the failure is elsewhere.
+function-call arguments + tool definitions + `IMAGE_PART_TOKEN_ESTIMATE` per
+Image Part). A large `new` vs `google` gap means the local estimate is still
+blind to part of the request; a small gap means the failure is elsewhere.
+
+### The echoed `reasoning` field is not charged
+
+WorkBuddy echoes earlier turns' `reasoning_content` back as a `reasoning` field
+on assistant messages. Do **not** count it in the estimate. Evidence: record
+179 (2026-11-27T23:38:55Z) carried 12,146 tokens of reasoning, yet the gap
+between `count_request()` and Google's Usage was only 6,122 — counting it
+would systematically over-estimate and reject requests the real ceiling would
+admit. Function-call arguments, by contrast, are charged and are counted.
+
+A remaining ~4-9% gap is tokenizer / chat-template drift. The console chat
+line prints `est=` and `gap=` so it can be watched without recomputing by hand.
 
 ## Failure records
 

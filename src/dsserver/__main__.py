@@ -9,7 +9,10 @@ import uvicorn
 from .app import create_app
 from .config import load_config
 from .failures import DEFAULT_LIMIT, failure_records, format_failure
+from .inspect import format_inspect, select_records, token_breakdown
 from .markdown import render_all
+from .store import read_records
+from .tokens import TokenCounter
 
 
 def refuse_busy_port(host: str, port: int) -> None:
@@ -26,12 +29,25 @@ def refuse_busy_port(host: str, port: int) -> None:
 
 
 def main() -> None:
+    # A Task Scheduler-launched process has no console, so Python falls back to
+    # the ANSI code page and mangles the separators and any non-ASCII body in
+    # the diagnostics written to the redirected log files.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(prog="dsserver")
     parser.add_argument(
-        "command", nargs="?", default="serve", choices=["serve", "render", "failures"]
+        "command",
+        nargs="?",
+        default="serve",
+        choices=["serve", "render", "failures", "inspect"],
     )
     parser.add_argument("--config", default="config.toml")
     parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    parser.add_argument("--ts", help="inspect: timestamp prefix, e.g. 2026-11-28T23:46")
+    parser.add_argument("--model", help="inspect: substring of the model name")
+    parser.add_argument("--kind", help="inspect: record kind (chat, failure, other)")
     parser.add_argument(
         "--env",
         default="prod",
@@ -54,6 +70,23 @@ def main() -> None:
             return
         for record in records:
             print(format_failure(record))
+            print()
+        return
+
+    if args.command == "inspect":
+        selected = select_records(
+            read_records(config.log_path),
+            ts=args.ts,
+            model=args.model,
+            kind=args.kind,
+            last=args.limit,
+        )
+        if not selected:
+            print("No matching records")
+            return
+        counter = TokenCounter(config.tokenizer_dir)
+        for record in selected:
+            print(format_inspect(record, token_breakdown(record, counter)))
             print()
         return
 

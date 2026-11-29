@@ -190,6 +190,23 @@ uv run dsserver failures --config config-gemini.toml --limit 20
 `--limit` defaults to 20. Failures are ignored by rendering, so Conversations
 are unchanged.
 
+Inspect any Record's token composition (role buckets, tool definitions,
+function-call arguments, the echoed `reasoning` field, and the gap against
+Google's Usage):
+
+```
+uv run dsserver inspect --config config-gemini.toml --ts 2026-11-28T23:46 --limit 1
+uv run dsserver inspect --config config-gemini.toml --model flash --kind chat --limit 5
+```
+
+`--limit` defaults to 1. To see which ports are live, whether each process
+predates the last commit (a common cause of "the fix is in the repo but not in
+the running server"), and where its logs go:
+
+```
+uv run python scripts/status.py
+```
+
 ## The web GUI
 
 Open `http://<host>:8787/` in a browser. The same page lets you:

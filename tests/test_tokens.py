@@ -253,6 +253,30 @@ def test_count_request_includes_tool_definitions():
     assert count_request(messages, FakeTokenCounter(), tools) > 1
 
 
+def test_count_request_includes_tool_call_arguments():
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "1", "function": {"name": "Read", "arguments": "alpha beta"}}
+            ],
+        },
+        {"role": "tool", "content": "gamma"},
+    ]
+
+    assert count_request(messages, FakeTokenCounter()) == 3
+
+
+def test_count_request_ignores_echoed_reasoning_field():
+    # Google ignores this unknown field; counting it would over-estimate and
+    # reject requests the real TPM ceiling would admit.
+    plain = [{"role": "assistant", "content": "answer"}]
+    echoed = [{"role": "assistant", "content": "answer", "reasoning": "one two three"}]
+
+    assert count_request(echoed, FakeTokenCounter()) == count_request(plain, FakeTokenCounter())
+
+
 def test_count_request_charges_a_fixed_allowance_per_image_part():
     small = {
         "role": "user",
