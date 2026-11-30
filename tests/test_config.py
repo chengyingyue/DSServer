@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from dsserver.config import Config, load_config
+from dsserver.pool import PoolConfigError
 
 
 def test_port_for_selects_prod_and_test():
@@ -64,3 +67,50 @@ def test_repo_configs_do_not_share_ports():
         "config.toml and config-gemini.toml share port(s): "
         f"{sorted(overlap)}"
     )
+
+
+def test_gemini_repo_config_uses_230k_tpm_for_every_model():
+    root = Path(__file__).resolve().parents[1]
+    gemini = load_config(root / "config-gemini.toml")
+    assert gemini.rate_limits, "expected per-model rate limits in config-gemini.toml"
+    assert all(limit.tpm == 230000 for limit in gemini.rate_limits.values())
+
+
+def test_repo_gemini_pool_is_single_family_and_tier():
+    root = Path(__file__).resolve().parents[1]
+    gemini = load_config(root / "config-gemini.toml")
+    assert "gemini-3-flash" in gemini.pools
+    pool = gemini.pools["gemini-3-flash"]
+    assert set(pool.members) == {
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-3-flash-preview",
+    }
+    assert "gemini-3-flash-lite" in gemini.pools
+    assert set(gemini.pools["gemini-3-flash-lite"].members) == {
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    }
+
+
+def test_load_config_reads_pools(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[rate_limits."m1"]\nrpm = 4\ntpm = 230000\n'
+        '[rate_limits."m2"]\nrpm = 4\ntpm = 230000\n'
+        '[pools."flash"]\nmembers = ["m1", "m2"]\n',
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.pools["flash"].members == ("m1", "m2")
+
+
+def test_load_config_rejects_bad_pool_with_path(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[rate_limits."m1"]\nrpm = 4\ntpm = 230000\n'
+        '[pools."bad"]\nmembers = ["m1", "missing"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(PoolConfigError, match="config.toml"):
+        load_config(path)

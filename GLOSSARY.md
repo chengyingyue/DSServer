@@ -104,6 +104,18 @@ _Avoid_: token count, usage；token 数、用量
 The token counts reported by the Upstream in a response. The authoritative measurement, distinct from a Token Estimate.
 _Avoid_: token estimate, count；估算、token 数
 
+**Thought Signature**（思考签名）:
+An opaque token emitted by the Upstream alongside a thought or tool call, which the Client must echo back unchanged in later turns for multi-turn tool calling. A signature is compatible only with the **family and tier** of the model that produced it; a Flash-Lite model cannot read a Flash model's signature, and an older family cannot read a newer one's. An incompatible signature does **not** fail the request — the Upstream silently drops that thought from context while keeping visible text and tool calls. Omitting a signature that the current turn requires (Gemini 3+) does fail, with a 400.
+_Avoid_: reasoning content, thought token；推理内容
+
+**Model Pool**（模型组）:
+A named, configurable set of real models within one family and tier, addressed by a single virtual model name. The Client selects either a real model — forwarded transparently, giving a strictly sticky Conversation — or a Pool, in which case the Bridge picks and may **drift** between pool members as quotas shift. Membership is constrained to one family and tier so that drifting never crosses a thought-signature compatibility boundary.
+_Avoid_: model group, virtual model, fallback chain；模型组、虚拟模型
+
+**Quota**（上游配额）:
+The Upstream's allowance for a single model, expressed as RPM, TPM, and RPD. Quotas are counted **per model**, independently — different models under the same account do not share one pool. RPD resets at **16:00 Beijing time** (midnight Pacific Time); the Bridge's local RPD day uses the same 16:00–15:59:59 CST boundary. Enforced by the Upstream; the Bridge can only observe them indirectly, through refusals and reported Usage. Distinct from a Rate Limit, which is the Bridge's own local and self-imposed check.
+_Avoid_: rate limit, budget, 限流
+
 **Rate Limit**（限流）:
 The Bridge's pre-forward admission check on a Request, based on what it has admitted in the current window. Distinct from quotas enforced by the Upstream. A refusal reports `retry-after` as the wait until the window can admit this request again, not merely until its oldest event expires.
 _Avoid_: throttle, budget, 步数

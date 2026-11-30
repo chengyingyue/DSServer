@@ -54,3 +54,20 @@ fields are `retry_after` and `estimated_input_tokens`. A retry that still gets
 429 before the reported `retry_after` elapsed means the wait was computed from
 the oldest event's expiry instead of the rolling window's actual admissibility
 (issue 02 in `.scratch/gemini-multimodal/`).
+
+## Reading a Pool-level 429
+
+A `[failure] pool:<name>` line does **not** mean the Pool was rate limited. The
+Pool is a virtual name and has no bucket of its own; the request was rejected
+because every member hit its own per-model wall (ADR 0010). The line names the
+requested model only because that is what the Record's `request.model` holds.
+
+The member breakdown is printed as `blocked=<model>:<dim>/<wait>s,...` and also
+persisted in `meta.pool_attempts`. `retry_after` is the **shortest** of those
+waits: it is the earliest moment at least one member can admit, so a retry
+after it lands somewhere. Do not wait for the largest number — that is the
+slowest member, and every other member is already open by then.
+
+If Pool-level 429s appear while `source=upstream` quota errors do not, the local
+ceiling is the binding wall and the configured `tpm` is what to revisit — not
+Google's quota.

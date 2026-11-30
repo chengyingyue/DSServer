@@ -166,13 +166,16 @@ uv run dsserver serve --config config-gemini.toml --env prod
 
 The config listens on `127.0.0.1:8788`, stores Records in `data-gemini/`, and
 defines limits per model under `[rate_limits."<model>"]`. Defaults are 4 RPM /
-180K TPM for Flash models and 12 RPM / 180K TPM for Flash-Lite. A rejected
+230K TPM for Flash models and 12 RPM / 230K TPM for Flash-Lite (provisional;
+see `docs/adr/0010-model-pool-routing.md`). A rejected
 request is answered locally with an OpenAI-compatible 429 (`retry-after`
 header); it never reaches Google. Input tokens are estimated with the DeepSeek
 tokenizer over message text and tool definitions, plus a fixed allowance per
 image part, so the ceilings leave a deliberate margin. The `retry-after` value
-is the real wait until the rolling window can admit the request. Its test port
-is 8790, so no port is shared with the DeepSeek instance (8787 / 8789).
+is the real wait until the rolling window can admit the request. Two opt-in
+pools are configured: `pool:gemini-3-flash` (3.6 / 3.8 / 3-flash-preview) and
+`pool:gemini-3-flash-lite` (3.5 / 3.1 Flash-Lite). Its test port is 8790, so no
+port is shared with the DeepSeek instance (8787 / 8789).
 
 To use it, point a Client's Gemini endpoint at
 `http://127.0.0.1:8788/v1beta/openai/chat/completions`. To roll back, point the

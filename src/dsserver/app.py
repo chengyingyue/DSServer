@@ -57,6 +57,13 @@ from .models import (
     build_rename,
     new_id,
 )
+from .pool import (
+    is_pool_name,
+    pool_for,
+    rewrite_model,
+    rpd_counts,
+    choose_member,
+)
 from .ratelimit import Decision, RateLimiter
 from .store import Store
 from .stream import StreamResult, tee_sse
@@ -86,7 +93,43 @@ HOP_BY_HOP_HEADERS = {
     "content-length",
 }
 
+
+def _brief_error(raw: bytes) -> str:
+    """Pull a short human-readable message from an upstream error body.
+
+    Upstreams return either ``{"error":{"message":...}}`` or a bare message.
+    Console logs want the message alone, not the entire JSON blob.
+    """
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return " ".join(text.split())[:160]
+    # Some upstreams wrap the error in a single-element list.
+    if isinstance(data, list) and data:
+        data = data[0]
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        message = error.get("message")
+    elif isinstance(error, str):
+        message = error
+    elif isinstance(data, dict):
+        message = data.get("message")
+    else:
+        message = None
+    if isinstance(message, str) and message.strip():
+        return " ".join(message.split())[:160]
+    return " ".join(text.split())[:160]
+
 UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=30.0)
+
+# Console summaries are written only after a response lands. A slow upstream
+# (a 7-minute Gemini thinking replay, for one) therefore looks like a dead
+# Bridge in a `log-view -Follow` window. A line every few seconds keeps the
+# wait visible. Kept as a constant so tests can shrink it.
+HEARTBEAT_INTERVAL = 5.0
 
 SAVE_PATH = "/save/chat/completions"
 SAVE_ALIAS_PATH = "/save"
@@ -209,6 +252,36 @@ async def _read_raw(upstream_response: httpx.Response) -> bytes:
     return raw
 
 
+@asynccontextmanager
+async def _upstream_heartbeat(
+    label: str, since: float | None = None
+) -> AsyncIterator[None]:
+    """Print a heartbeat every HEARTBEAT_INTERVAL seconds until the caller exits.
+
+    Used around the two phases that can block on a slow upstream: waiting for
+    response headers (`client.send`) and reading a buffered body (thinking
+    replay). ``since`` keeps the elapsed count continuous across both phases.
+    Emits nothing when the upstream answers before the first tick.
+    """
+    started = time.perf_counter() if since is None else since
+
+    async def pulse() -> None:
+        while True:
+            await asyncio.sleep(HEARTBEAT_INTERVAL)
+            waited = int(time.perf_counter() - started)
+            print(f"[wait] {label} | upstream pending | {waited}s", flush=True)
+
+    task = asyncio.create_task(pulse())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 def create_app(
     config: Config,
     upstream_transport: httpx.AsyncBaseTransport | None = None,
@@ -264,6 +337,9 @@ def create_app(
             return
         request = record.get("request") or {}
         model = request.get("model") or "?"
+        resolved = meta.get("resolved_model")
+        if resolved and resolved != model:
+            model = f"{model}->{resolved}"
         status = response.get("status")
         latency = meta.get("latency_ms")
         parts = [f"[{kind}] {model}"]
@@ -299,7 +375,7 @@ def create_app(
             parts.append("replay")
         if latency is not None:
             parts.append(f"{latency}ms")
-        print(" · ".join(parts), flush=True)
+        print(" | ".join(parts), flush=True)
 
     def log_failure(
         status: int,
@@ -310,20 +386,34 @@ def create_app(
         dimension: str | None,
         retry_after: int | None,
         estimated_input_tokens: int | None,
+        resolved_model: str | None = None,
+        attempts: list[dict[str, Any]] | None = None,
     ) -> None:
         model = chat_request.model if chat_request is not None else "?"
+        if resolved_model and resolved_model != model:
+            model = f"{model}->{resolved_model}"
         parts = [f"[failure] {model}", f"status={status}", f"source={source}"]
         if dimension is not None:
             parts.append(f"dim={dimension}")
         if retry_after is not None:
             parts.append(f"retry_after={retry_after}s")
+        # A pool-level 429 names the virtual model; without the member
+        # breakdown it reads as if the Pool itself were rate limited. Show
+        # which real models were behind which wall, and for how long.
+        if attempts:
+            blocked = ",".join(
+                f"{a.get('model', '?')}:{a.get('reason') or '?'}"
+                f"/{a.get('retry_after', 0)}s"
+                for a in attempts
+            )
+            parts.append(f"blocked={blocked}")
         if estimated_input_tokens is not None:
             parts.append(f"est={estimated_input_tokens:,}")
         parts.append(f"{latency}ms")
-        body = raw.decode("utf-8", errors="replace").strip().replace("\n", " ")
-        if body:
-            parts.append(f"body={body[:200]}")
-        print(" · ".join(parts), flush=True)
+        brief = _brief_error(raw)
+        if brief:
+            parts.append(f"msg={brief}")
+        print(" | ".join(parts), flush=True)
 
     async def persist(record: dict[str, Any], markdown: bool) -> None:
         async with write_lock:
@@ -356,6 +446,7 @@ def create_app(
         dimension: str | None = None,
         retry_after: int | None = None,
         estimated_input_tokens: int | None = None,
+        meta_extra: dict[str, Any] | None = None,
     ) -> None:
         request_dict: dict[str, Any] = {
             "method": request.method,
@@ -373,6 +464,8 @@ def create_app(
             "source": source,
         }
         meta: dict[str, Any] = {"latency_ms": latency, "upstream": upstream_host}
+        if meta_extra:
+            meta.update(meta_extra)
         if dimension is not None:
             meta["limit_dimension"] = dimension
         if retry_after is not None:
@@ -386,7 +479,17 @@ def create_app(
             response,
             meta,
         )
-        log_failure(status, source, raw, latency, chat_request, dimension, retry_after, estimated_input_tokens)
+        resolved_for_log = (
+            meta_extra.get("resolved_model") if isinstance(meta_extra, dict) else None
+        )
+        attempts_for_log = (
+            meta_extra.get("pool_attempts") if isinstance(meta_extra, dict) else None
+        )
+        log_failure(
+            status, source, raw, latency, chat_request, dimension, retry_after,
+            estimated_input_tokens, resolved_model=resolved_for_log,
+            attempts=attempts_for_log,
+        )
         await persist(record.to_dict(), markdown=False)
 
     def select_conversations(raw_items: Any) -> list[Conversation] | JSONResponse:
@@ -927,6 +1030,7 @@ def create_app(
                 chat_request = None
 
         estimated_input: int | None = None
+        routing_meta: dict[str, Any] = {}
         if chat_request is not None:
             try:
                 estimated_input = count_request(
@@ -934,26 +1038,103 @@ def create_app(
                 )
             except TokenError:
                 estimated_input = None
-            decision = limiter.admit(chat_request.model, estimated_input)
-            if not decision.allowed:
-                payload = _rate_limit_error(decision)
+
+            requested_model = chat_request.model
+            pool = pool_for(requested_model, config.pools)
+            if is_pool_name(requested_model) and pool is None:
+                payload = {
+                    "error": {
+                        "message": f"unknown model pool: {requested_model}",
+                        "type": "invalid_request_error",
+                        "code": "unknown_pool",
+                    }
+                }
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                await record_failure(
-                    request,
-                    chat_request,
-                    429,
-                    raw,
-                    0,
-                    source="local",
-                    dimension=decision.reason,
-                    retry_after=decision.retry_after,
-                    estimated_input_tokens=estimated_input,
-                )
-                return JSONResponse(
-                    payload,
-                    status_code=429,
-                    headers={"retry-after": str(decision.retry_after)},
-                )
+                await record_failure(request, chat_request, 400, raw, 0, source="local")
+                return JSONResponse(payload, status_code=400)
+
+            resolved_model = requested_model
+            attempts: list[dict[str, Any]] = []
+            if pool is not None:
+                routing_meta["requested_model"] = requested_model
+                counts = rpd_counts(store.records, pool.members)
+                tried: frozenset[str] = frozenset()
+                decision: Decision | None = None
+                selected = False
+                while True:
+                    candidate = choose_member(pool, limiter, counts, exclude=tried)
+                    if candidate is None:
+                        break
+                    decision = limiter.admit(candidate, estimated_input)
+                    if decision.allowed:
+                        resolved_model = candidate
+                        selected = True
+                        break
+                    attempts.append({
+                        "model": candidate,
+                        "reason": decision.reason,
+                        "retry_after": decision.retry_after,
+                    })
+                    tried = tried | {candidate}
+                if not selected:
+                    # Every member is behind a local wall. Report the shortest
+                    # wait: that is the earliest moment at least one member can
+                    # admit, so the Client's retry has somewhere to land. The
+                    # longest wait would idle until the slowest member clears.
+                    retry_after = min((a["retry_after"] for a in attempts), default=60)
+                    reason = attempts[-1]["reason"] if attempts else "rpm"
+                    payload = _rate_limit_error(
+                        Decision(False, reason, retry_after, None)
+                    )
+                    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    routing_meta["pool_attempts"] = attempts
+                    await record_failure(
+                        request,
+                        chat_request,
+                        429,
+                        raw,
+                        0,
+                        source="local",
+                        dimension=reason,
+                        retry_after=retry_after,
+                        estimated_input_tokens=estimated_input,
+                        meta_extra=routing_meta,
+                    )
+                    return JSONResponse(
+                        payload,
+                        status_code=429,
+                        headers={"retry-after": str(retry_after)},
+                    )
+                # `selected` guarantees a member was admitted, so the chosen
+                # model is a real name (not the virtual `pool:` name).
+                assert resolved_model is not None and selected
+                chosen_model: str = resolved_model
+                routing_meta["resolved_model"] = chosen_model
+                if attempts:
+                    routing_meta["pool_attempts"] = attempts
+                # Forward the chosen real model, not the virtual name.
+                body = rewrite_model(body, chosen_model)
+            else:
+                decision = limiter.admit(requested_model, estimated_input)
+                if not decision.allowed:
+                    payload = _rate_limit_error(decision)
+                    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    await record_failure(
+                        request,
+                        chat_request,
+                        429,
+                        raw,
+                        0,
+                        source="local",
+                        dimension=decision.reason,
+                        retry_after=decision.retry_after,
+                        estimated_input_tokens=estimated_input,
+                    )
+                    return JSONResponse(
+                        payload,
+                        status_code=429,
+                        headers={"retry-after": str(decision.retry_after)},
+                    )
 
         # Google's OpenAI-compatible streaming endpoint only returns a
         # thought signature, not the thought text. For the Gemini instance we
@@ -971,6 +1152,21 @@ def create_app(
                 body = json.dumps(replay_payload, ensure_ascii=False).encode("utf-8")
                 thinking_replay = True
 
+        wait_model = (
+            chat_request.model
+            if chat_request is not None and chat_request.model
+            else "?"
+        )
+        wait_resolved = routing_meta.get("resolved_model")
+        if wait_resolved and wait_resolved != wait_model:
+            wait_model = f"{wait_model}->{wait_resolved}"
+        wait_parts = [wait_model]
+        if estimated_input is not None:
+            wait_parts.append(f"est={estimated_input:,}")
+        if thinking_replay:
+            wait_parts.append("replay")
+        wait_label = " ".join(wait_parts)
+
         started = time.perf_counter()
         upstream_request = client.build_request(
             request.method,
@@ -978,12 +1174,14 @@ def create_app(
             headers=_forward_request_headers(request.headers),
             content=body,
         )
-        upstream_response = await client.send(upstream_request, stream=True)
+        async with _upstream_heartbeat(wait_label):
+            upstream_response = await client.send(upstream_request, stream=True)
         status = upstream_response.status_code
         latency_ms = lambda: int((time.perf_counter() - started) * 1000)
 
         if thinking_replay and 200 <= status < 300:
-            raw = await _read_raw(upstream_response)
+            async with _upstream_heartbeat(wait_label, since=started):
+                raw = await _read_raw(upstream_response)
             headers = {
                 name: value
                 for name, value in _forward_response_headers(upstream_response.headers).items()
@@ -1012,6 +1210,7 @@ def create_app(
                     "upstream": upstream_host,
                     "estimated_input_tokens": estimated_input,
                     "thinking_replay": True,
+                    **routing_meta,
                 },
                 raw_sse=result.raw_sse if config.keep_raw_sse else None,
             )
@@ -1041,6 +1240,7 @@ def create_app(
                     "latency_ms": elapsed,
                     "upstream": upstream_host,
                     "estimated_input_tokens": estimated_input,
+                    **routing_meta,
                 },
             )
             await persist(record.to_dict(), markdown=True)
@@ -1066,6 +1266,7 @@ def create_app(
                         "latency_ms": latency_ms(),
                         "upstream": upstream_host,
                         "estimated_input_tokens": estimated_input,
+                        **routing_meta,
                     },
                     raw_sse=result.raw_sse if config.keep_raw_sse else None,
                 )
@@ -1088,6 +1289,7 @@ def create_app(
                 latency_ms(),
                 source="upstream",
                 estimated_input_tokens=estimated_input,
+                meta_extra=routing_meta,
             )
             return Response(content=raw, status_code=status, headers=headers)
 

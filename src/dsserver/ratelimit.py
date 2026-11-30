@@ -63,21 +63,37 @@ class RateLimiter:
             return Decision(allowed=True)
 
         limit = self._limits[key]
-        now = self._clock()
-        events = self._buckets.setdefault(key, _Bucket()).events
-        cutoff = now - WINDOW_SECONDS
-        while events and events[0][0] <= cutoff:
-            events.popleft()
-
+        events = self._bucket_events(key)
         if len(events) + 1 > limit.rpm:
-            retry_after = self._retry_after(events, now, input_tokens, limit)
+            retry_after = self._retry_after(events, self._clock(), input_tokens, limit)
             return Decision(False, "rpm", retry_after, limit)
         if input_tokens is not None and sum(value for _, value in events) + input_tokens > limit.tpm:
-            retry_after = self._retry_after(events, now, input_tokens, limit)
+            retry_after = self._retry_after(events, self._clock(), input_tokens, limit)
             return Decision(False, "tpm", retry_after, limit)
 
-        events.append((now, input_tokens or 0))
+        events.append((self._clock(), input_tokens or 0))
         return Decision(allowed=True)
+
+    def _bucket_events(self, key: str) -> deque[tuple[float, int]]:
+        """Return a bucket's events with expired entries removed."""
+        events = self._buckets.setdefault(key, _Bucket()).events
+        cutoff = self._clock() - WINDOW_SECONDS
+        while events and events[0][0] <= cutoff:
+            events.popleft()
+        return events
+
+    def headroom(self, model: str | None) -> tuple[int, int]:
+        """Remaining (tpm, rpm) capacity in the current window.
+
+        Used by Pool routing to prefer the member with most room. Unlike
+        `admit` this is read-only: it never appends an event.
+        """
+        key = self.resolve_model(model, self._limits)
+        if key is None:
+            return (0, 0)
+        limit = self._limits[key]
+        events = self._bucket_events(key)
+        return (limit.tpm - sum(value for _, value in events), limit.rpm - len(events))
 
     @staticmethod
     def _retry_after(

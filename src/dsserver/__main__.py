@@ -93,7 +93,12 @@ def main() -> None:
     port = config.port_for(args.env)
     refuse_busy_port(config.bind, port)
     print(f"Serving on {config.bind}:{port} ({args.env})")
-    uvicorn.run(create_app(config), host=config.bind, port=port, workers=1)
+    # Our own [chat]/[failure] lines already log every proxied exchange with
+    # richer detail; uvicorn's per-request access log would duplicate them.
+    uvicorn.run(
+        create_app(config), host=config.bind, port=port, workers=1,
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":

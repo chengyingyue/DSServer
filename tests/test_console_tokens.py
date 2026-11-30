@@ -2,7 +2,27 @@ from __future__ import annotations
 
 import httpx
 
+from dsserver.app import _brief_error
+
 from .conftest import build_app, client_for
+
+
+def test_brief_error_extracts_nested_message():
+    raw = b'{"error":{"code":503,"message":"This model is currently experiencing high demand. Please retry.","status":"UNAVAILABLE"}}'
+    assert _brief_error(raw) == "This model is currently experiencing high demand. Please retry."
+
+
+def test_brief_error_extracts_flat_message():
+    assert _brief_error(b'{"error":{"message":"quota exceeded"}}') == "quota exceeded"
+
+
+def test_brief_error_extracts_from_list_body():
+    raw = b'[{"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}]'
+    assert _brief_error(raw) == "high demand"
+
+
+def test_brief_error_falls_back_to_raw_text():
+    assert _brief_error(b"upstream exploded\n") == "upstream exploded"
 
 
 def _usage_handler(prompt: int, completion: int):

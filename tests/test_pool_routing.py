@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from dsserver.app import create_app
+from dsserver.config import Config
+from dsserver.pool import ModelPool
+from dsserver.ratelimit import RateLimit, RateLimiter
+
+from .conftest import Handler, client_for, read_records, streaming_response
+
+
+def make_config(tmp_path: Any) -> Config:
+    return Config(
+        upstream_base_url="https://upstream.test",
+        store_dir=tmp_path / "data",
+        deep_paths=["/v1beta/openai/chat/completions"],
+        gemini_thinking=False,
+        pools={
+            "gemini-3-flash": ModelPool(
+                name="gemini-3-flash",
+                members=("gemini-3.6-flash", "gemini-3.8-flash"),
+                family="3",
+                tier="flash",
+            )
+        },
+        rate_limits={
+            "gemini-3.6-flash": RateLimit(rpm=4, tpm=230000),
+            "gemini-3.8-flash": RateLimit(rpm=4, tpm=230000),
+        },
+    )
+
+
+class FixedCounter:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def count(self, text: str) -> int:
+        return self.value
+
+
+def ok_response(request: httpx.Request) -> httpx.Response:
+    payload = {
+        "id": "x",
+        "object": "chat.completion",
+        "model": "whatever",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+    }
+    return streaming_response(200, json.dumps(payload).encode())
+
+
+def make_app(
+    config: Config,
+    handler: Handler,
+    counter: FixedCounter | None = None,
+    limiter: RateLimiter | None = None,
+) -> FastAPI:
+    return create_app(
+        config,
+        upstream_transport=httpx.MockTransport(handler),
+        token_counter=counter or FixedCounter(2),
+        rate_limiter=limiter,
+    )
+
+
+def chat_body(model: str) -> dict[str, Any]:
+    return {"model": model, "messages": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.mark.asyncio
+async def test_pool_request_forwards_resolved_model_and_records_both(tmp_path):
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return ok_response(request)
+
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+    assert response.status_code == 200
+    assert len(seen) == 1
+    assert seen[0]["model"] in {"gemini-3.6-flash", "gemini-3.8-flash"}
+    records = read_records(config)
+    chat = [r for r in records if r["kind"] == "chat"]
+    assert len(chat) == 1
+    assert chat[0]["request"]["model"] == "pool:gemini-3-flash"
+    assert chat[0]["meta"]["resolved_model"] in {"gemini-3.6-flash", "gemini-3.8-flash"}
+    assert chat[0]["meta"]["requested_model"] == "pool:gemini-3-flash"
+
+
+@pytest.mark.asyncio
+async def test_real_model_is_transparent_and_sticky(tmp_path):
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return ok_response(request)
+
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        for _ in range(2):
+            response = await client.post(
+                "/v1beta/openai/chat/completions", json=chat_body("gemini-3.6-flash")
+            )
+            assert response.status_code == 200
+    assert all(body["model"] == "gemini-3.6-flash" for body in seen)
+    chat = [r for r in read_records(config) if r["kind"] == "chat"]
+    assert all("resolved_model" not in r["meta"] for r in chat)
+
+
+@pytest.mark.asyncio
+async def test_unknown_pool_is_rejected_locally(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("should not reach upstream")
+
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:does-not-exist")
+        )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "unknown_pool"
+
+
+@pytest.mark.asyncio
+async def test_routing_prefers_member_with_headroom(tmp_path):
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["model"])
+        return ok_response(request)
+
+    config = make_config(tmp_path)
+    limiter = RateLimiter(
+        {
+            "gemini-3.6-flash": RateLimit(rpm=4, tpm=230000),
+            "gemini-3.8-flash": RateLimit(rpm=4, tpm=230000),
+        },
+        clock=lambda: 0.0,
+    )
+    # Consume most of 3.6's TPM so 3.8 has more headroom; with equal RPD the
+    # selector should pick 3.8 without ever troubling the Client.
+    limiter.admit("gemini-3.6-flash", 200000)
+    app = make_app(config, handler, limiter=limiter)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+    assert response.status_code == 200
+    assert seen == ["gemini-3.8-flash"]
+
+
+@pytest.mark.asyncio
+async def test_all_members_blocked_returns_pool_level_429(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("should not reach upstream")
+
+    config = make_config(tmp_path)
+    limiter = RateLimiter(
+        {
+            "gemini-3.6-flash": RateLimit(rpm=4, tpm=230000),
+            "gemini-3.8-flash": RateLimit(rpm=4, tpm=230000),
+        },
+        clock=lambda: 0.0,
+    )
+    # An estimate larger than every member's remaining TPM: each member is
+    # tried once, all are rejected locally, and the Client gets one pool-level
+    # 429 with both attempts recorded.
+    app = make_app(config, handler, counter=FixedCounter(150000), limiter=limiter)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+    assert response.status_code == 429
+    assert int(response.headers["retry-after"]) >= 1
+    failures = [r for r in read_records(config) if r["kind"] == "failure"]
+    assert len(failures) == 1
+    assert len(failures[0]["meta"]["pool_attempts"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_pool_429_waits_for_the_earliest_member_and_names_them(tmp_path, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("should not reach upstream")
+
+    now = [0.0]
+    config = make_config(tmp_path)
+    limiter = RateLimiter(
+        {
+            "gemini-3.6-flash": RateLimit(rpm=4, tpm=230000),
+            "gemini-3.8-flash": RateLimit(rpm=4, tpm=230000),
+        },
+        clock=lambda: now[0],
+    )
+    # Two walls that clear at different times: 3.6 frees up 20s from now
+    # (event at t=0), 3.8 frees up 60s from now (event at t=40). A retry after
+    # the shorter wait already finds 3.6 open, so the shorter one is correct.
+    limiter.admit("gemini-3.6-flash", 50000)
+    now[0] = 40.0
+    limiter.admit("gemini-3.8-flash", 50000)
+
+    app = make_app(config, handler, counter=FixedCounter(100000), limiter=limiter)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "20"
+    failure = [r for r in read_records(config) if r["kind"] == "failure"][0]
+    assert failure["meta"]["retry_after"] == 20
+    waits = sorted(a["retry_after"] for a in failure["meta"]["pool_attempts"])
+    assert waits == [20, 60]
+
+    out = capsys.readouterr().out
+    assert "blocked=gemini-3.6-flash:tpm/20s,gemini-3.8-flash:tpm/60s" in out
+
+
+@pytest.mark.asyncio
+async def test_upstream_429_is_passed_through_without_retry(tmp_path):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content)["model"])
+        payload = {"error": {"message": "quota exceeded", "type": "rate_limit_error"}}
+        return streaming_response(429, json.dumps(payload).encode())
+
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+    assert response.status_code == 429
+    assert len(calls) == 1, "Bridge must not retry an upstream 429"
+    failures = [r for r in read_records(config) if r["kind"] == "failure"]
+    assert failures[0]["response"]["source"] == "upstream"
+    assert failures[0]["meta"]["requested_model"] == "pool:gemini-3-flash"

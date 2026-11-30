@@ -4,6 +4,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .pool import ModelPool, PoolConfigError, parse_pools
 from .ratelimit import RateLimit
 
 DEFAULT_DEEP_PATHS: tuple[str, ...] = ("/chat/completions", "/v1/chat/completions")
@@ -36,6 +37,7 @@ class Config:
     keep_raw_sse: bool = True
     header_whitelist: list[str] = field(default_factory=lambda: list(DEFAULT_HEADER_WHITELIST))
     rate_limits: dict[str, RateLimit] = field(default_factory=dict)
+    pools: dict[str, ModelPool] = field(default_factory=dict)
     gemini_thinking: bool = False
 
     def port_for(self, env: str) -> int:
@@ -80,6 +82,11 @@ def load_config(path: str | Path = "config.toml") -> Config:
         return Config()
     with config_path.open("rb") as handle:
         data = tomllib.load(handle)
+    rate_limits = _load_rate_limits(data.get("rate_limits"))
+    try:
+        pools = parse_pools(data.get("pools"), rate_limits)
+    except PoolConfigError as exc:
+        raise PoolConfigError(f"{config_path}: {exc}") from exc
     return Config(
         upstream_base_url=str(data.get("upstream_base_url", Config.upstream_base_url)),
         bind=str(data.get("bind", Config.bind)),
@@ -90,7 +97,8 @@ def load_config(path: str | Path = "config.toml") -> Config:
         store_dir=Path(data.get("store_dir", "data")),
         keep_raw_sse=bool(data.get("keep_raw_sse", True)),
         header_whitelist=list(data.get("header_whitelist", DEFAULT_HEADER_WHITELIST)),
-        rate_limits=_load_rate_limits(data.get("rate_limits")),
+        rate_limits=rate_limits,
+        pools=pools,
         gemini_thinking=bool(data.get("gemini_thinking", False)),
     )
 

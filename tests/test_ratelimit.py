@@ -57,6 +57,14 @@ def test_tpm_ceiling_counts_estimated_tokens():
     assert denied.reason == "tpm"
 
 
+def test_230k_ceiling_admits_request_that_180k_would_reject():
+    limiter = RateLimiter({"m": RateLimit(rpm=10, tpm=230000)}, clock=lambda: 0.0)
+
+    assert limiter.admit("m", 200000).allowed is True
+    old = RateLimiter({"m": RateLimit(rpm=10, tpm=180000)}, clock=lambda: 0.0)
+    assert old.admit("m", 200000).allowed is False
+
+
 def test_retry_after_skips_past_events_that_still_leave_too_much_usage():
     now = [1000.0]
     limiter = RateLimiter({"m": RateLimit(rpm=10, tpm=10)}, clock=lambda: now[0])
