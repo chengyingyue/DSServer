@@ -158,6 +158,28 @@ def _rate_limit_error(decision: Decision) -> dict[str, Any]:
     }
 
 
+def _transport_error(error: httpx.TransportError) -> dict[str, Any]:
+    """Build an OpenAI-style body for a failed upstream transport.
+
+    A transport error means no HTTP response ever arrived, so there is no
+    upstream body to forward: the Bridge has to speak in the Client's own
+    dialect. The exception class is kept in ``code`` and in the message so the
+    failure is diagnosable from the Facts Store alone.
+    """
+    timeout = isinstance(error, httpx.TimeoutException)
+    detail = " ".join(str(error).split())[:160] or "no detail"
+    return {
+        "error": {
+            "message": (
+                f"DSServer upstream {'timeout' if timeout else 'transport error'}: "
+                f"{type(error).__name__}: {detail}"
+            ),
+            "type": "timeout_error" if timeout else "upstream_error",
+            "code": type(error).__name__,
+        }
+    }
+
+
 def _save_reply(messages: list[dict[str, Any]], tokens: int | None) -> str:
     marker = SAVE_MARKER if tokens is None else f"{SAVE_MARKER} · {tokens:,} tokens"
     for message in reversed(messages):
@@ -1189,16 +1211,52 @@ def create_app(
         wait_label = " ".join(wait_parts)
 
         started = time.perf_counter()
+        latency_ms = lambda: int((time.perf_counter() - started) * 1000)
         upstream_request = client.build_request(
             request.method,
             target,
             headers=_forward_request_headers(request.headers),
             content=body,
         )
+        # A transport error (RemoteProtocolError, ConnectError, ReadError, any
+        # TimeoutException) means no HTTP response ever landed. Left uncaught it
+        # escapes to uvicorn: the Client sees a bare 500, nothing reaches the
+        # Facts Store, and ADR 0011's Cooldown never fires. Catch it here — and
+        # only `httpx.TransportError`, so a bug in the Bridge still surfaces.
+        transport_error: httpx.TransportError | None = None
+        upstream_response: httpx.Response | None = None
         async with _upstream_heartbeat(wait_label):
-            upstream_response = await client.send(upstream_request, stream=True)
+            try:
+                upstream_response = await client.send(upstream_request, stream=True)
+            except httpx.TransportError as error:
+                transport_error = error
+
+        if transport_error is not None:
+            # A timeout is "the Upstream owes us an answer"; anything else is
+            # "the connection broke". Both indict the model's endpoint, so both
+            # cool the member that was about to answer (ADR 0011).
+            status = 504 if isinstance(transport_error, httpx.TimeoutException) else 502
+            payload = _transport_error(transport_error)
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            cool_down(
+                routing_meta.get("resolved_model")
+                or (chat_request.model if chat_request is not None else None),
+                status,
+            )
+            await record_failure(
+                request,
+                chat_request,
+                status,
+                raw,
+                latency_ms(),
+                source="upstream",
+                estimated_input_tokens=estimated_input,
+                meta_extra=routing_meta,
+            )
+            return JSONResponse(payload, status_code=status)
+
+        assert upstream_response is not None
         status = upstream_response.status_code
-        latency_ms = lambda: int((time.perf_counter() - started) * 1000)
 
         if thinking_replay and 200 <= status < 300:
             async with _upstream_heartbeat(wait_label, since=started):

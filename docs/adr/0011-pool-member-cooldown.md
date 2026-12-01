@@ -14,6 +14,7 @@ On 2026-12-01 between 19:43 and 19:56 Beijing time the `gemini-3-flash` Pool sen
 
 - The Cooldown is keyed by real model name and lives in memory only. It is not a Record: the Failure itself is already one, and a restart is a legitimate fresh opinion about a model. `cooldown_seconds = 0` disables the mechanism and restores the old always-pick-the-freest rule.
 - Only 429/500/502/503/504 mark a member. A local admission wall never does — that says the Bridge is saturated, not that a model is unwell, and `RateLimiter` already owns that expiry.
+- A transport failure marks a member too. When no HTTP response arrives at all — `httpx.RemoteProtocolError`, `ConnectError`, `ReadError`, or any `TimeoutException` — the Bridge has no upstream body to forward, so it answers the Client an OpenAI-style 502 (504 for a timeout) and cools the member exactly as for a refusal. 502 and 504 are already in `COOLABLE_STATUSES`, so no new status vocabulary was introduced, and nothing is retried: the Cooldown only changes the next routing decision.
 - The Client still receives the Upstream error verbatim (ADR 0010). Cooling changes the *next* routing decision, never the current response, so no request is retried anywhere.
 - Every transition prints `[cool] <model> | status=<code> | <seconds>` so a Cooldown is visible in the console log; nothing else about the Failure log format changes.
 - A sticky Conversation that names a real model keeps that model (ADR 0001). Its own refusal still cools the name, so the next Pool request avoids a sibling that was just proven unhealthy.

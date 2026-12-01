@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from dsserver import app as app_module
 from dsserver.app import create_app
 from dsserver.config import Config
 from dsserver.pool import Cooldown, ModelPool
@@ -302,6 +305,83 @@ async def test_upstream_503_cools_the_member_for_the_next_request(tmp_path, caps
 
 
 @pytest.mark.asyncio
+async def test_transport_error_answers_502_and_records_a_failure(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.RemoteProtocolError("Server disconnected")
+
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+
+    # A broken connection must answer, not escape as an unhandled 500.
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert isinstance(error["message"], str) and error["message"]
+    assert isinstance(error["type"], str) and error["type"]
+    assert error["code"] == "RemoteProtocolError"
+
+    failures = [r for r in read_records(config) if r["kind"] == "failure"]
+    assert len(failures) == 1
+    assert failures[0]["response"]["status"] == 502
+    assert failures[0]["response"]["source"] == "upstream"
+    assert "RemoteProtocolError" in failures[0]["response"]["body"]
+    assert "Server disconnected" in failures[0]["response"]["body"]
+
+
+@pytest.mark.asyncio
+async def test_transport_error_cools_the_member_for_the_next_request(tmp_path, capsys):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        calls.append(model)
+        if model == "gemini-3.8-flash":
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response")
+        return ok_response(request)
+
+    config = make_config(tmp_path)
+    cooling = Cooldown(60, clock=lambda: 0.0)
+    app = make_app(config, handler, limiter=_limiter_favouring_38(), cooldown=cooling)
+    async with client_for(app) as client:
+        first = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+        second = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+
+    assert first.status_code == 502
+    assert second.status_code == 200
+    assert calls == ["gemini-3.8-flash", "gemini-3.6-flash"], (
+        "a transport failure is a model health signal; the next request must drift"
+    )
+    assert "[cool] gemini-3.8-flash | status=502 | 60s" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_upstream_timeout_answers_504(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("Upstream did not answer in time")
+
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "ReadTimeout"
+    failures = [r for r in read_records(config) if r["kind"] == "failure"]
+    assert len(failures) == 1
+    assert failures[0]["response"]["status"] == 504
+    assert failures[0]["response"]["source"] == "upstream"
+
+
+@pytest.mark.asyncio
 async def test_upstream_400_cools_nothing(tmp_path):
     calls: list[str] = []
 
@@ -326,3 +406,34 @@ async def test_upstream_400_cools_nothing(tmp_path):
     assert calls == ["gemini-3.8-flash", "gemini-3.8-flash"], (
         "a bad request is not a model fault; it must not punish a sibling"
     )
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_ends_cleanly_when_send_raises(tmp_path, capsys, monkeypatch):
+    """The heartbeat must tick during the wait and stop the moment send fails."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        raise httpx.RemoteProtocolError("Server disconnected")
+
+    monkeypatch.setattr(app_module, "HEARTBEAT_INTERVAL", 0.01)
+    config = make_config(tmp_path)
+    app = make_app(config, handler)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("gemini-3.6-flash")
+        )
+    assert response.status_code == 502
+
+    out = capsys.readouterr().out
+    waits = [line for line in out.splitlines() if "[wait]" in line]
+    assert waits, out
+    # Every heartbeat line is whole: one prefix, one counter, no interleaving.
+    assert all(
+        re.fullmatch(r"\[wait\] .+ \| upstream pending \| \d+s", line) for line in waits
+    ), waits
+    assert "Traceback" not in out
+
+    await asyncio.sleep(0.05)
+    # The cancelled pulse must not keep printing once the request is answered.
+    assert "[wait]" not in capsys.readouterr().out
