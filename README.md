@@ -152,6 +152,36 @@ Stop-Process -Name dsserver
 Do not use `Start-Process` with redirected stdout/stderr together with
 `Start-Sleep` — it can hang the calling shell.
 
+For a server that must survive the calling shell (for example, started from an
+agent session), use the Task Scheduler launcher instead of `restart.py`:
+
+```powershell
+uv run python scripts/start_persistent.py --env prod --config config-gemini.toml
+```
+
+If `uv` is not on PATH, use `.venv\Scripts\python.exe scripts/start_persistent.py ...`.
+It prints the listening PID, waits until `GET /` answers, and removes its
+temporary scheduled task. Stop it with
+`scripts/restart.py --stop --env prod --config config-gemini.toml` (omit
+`--config` to target the DeepSeek 8787 port).
+
+### Colorized logs
+
+`scripts/log-view.ps1` colors the plain-text console log at display time:
+`[failure]` lines are highlighted (429 yellow, 5xx red), successful `[chat]`
+lines are green, and uvicorn access lines are dimmed. The log file itself stays
+plain text.
+
+```powershell
+.\scripts\log-view.ps1 -Config gemini -Follow
+.\scripts\log-view.ps1 -Config deepseek -Tail 50 -Follow
+```
+
+`-Config` selects `gemini` (8788) or `deepseek` (8787), `-Env test` switches to
+the test log, `-Tail N` sets the initial line count (default 40), and `-Follow`
+streams new lines until Ctrl+C. On a fresh start uvicorn's startup lines go to
+`.err.log`; `.log` only receives business lines once traffic arrives.
+
 ## Gemini instance (rate-limited)
 
 A second Bridge instance serves Gemini traffic through `config-gemini.toml`. It
