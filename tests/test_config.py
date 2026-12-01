@@ -33,6 +33,18 @@ def test_load_config_defaults_test_port_and_smart_zone(tmp_path):
     assert config.smart_zone_tokens == 150000
 
 
+def test_load_config_reads_cooldown_seconds(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("cooldown_seconds = 90\n", encoding="utf-8")
+    assert load_config(path).cooldown_seconds == 90.0
+
+
+def test_load_config_defaults_cooldown_to_one_minute(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("port = 8787\n", encoding="utf-8")
+    assert load_config(path).cooldown_seconds == 60.0
+
+
 def test_load_config_reads_rate_limits(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(

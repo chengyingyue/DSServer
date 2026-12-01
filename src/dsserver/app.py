@@ -58,6 +58,8 @@ from .models import (
     new_id,
 )
 from .pool import (
+    COOLABLE_STATUSES,
+    Cooldown,
     is_pool_name,
     pool_for,
     rewrite_model,
@@ -287,9 +289,11 @@ def create_app(
     upstream_transport: httpx.AsyncBaseTransport | None = None,
     token_counter: Counter | None = None,
     rate_limiter: RateLimiter | None = None,
+    cooldown: Cooldown | None = None,
 ) -> FastAPI:
     counter = token_counter if token_counter is not None else TokenCounter(config.tokenizer_dir)
     limiter = rate_limiter if rate_limiter is not None else RateLimiter(config.rate_limits)
+    cooling = cooldown if cooldown is not None else Cooldown(config.cooldown_seconds)
     client = httpx.AsyncClient(
         base_url=config.upstream_base_url,
         transport=upstream_transport,
@@ -414,6 +418,21 @@ def create_app(
         if brief:
             parts.append(f"msg={brief}")
         print(" | ".join(parts), flush=True)
+
+    def cool_down(model: str | None, status: int) -> None:
+        """Take a real model out of Pool rotation for a short window.
+
+        Only an Upstream refusal gets here: a local 429 means this Bridge is
+        saturated, which says nothing about a sibling's health. The Client
+        still receives the original error verbatim (ADR 0010); cooling only
+        steers the *next* attempt away from a model that just refused.
+        """
+        if model is None or is_pool_name(model) or status not in COOLABLE_STATUSES:
+            return
+        if cooling.seconds <= 0:
+            return
+        cooling.mark(model)
+        print(f"[cool] {model} | status={status} | {cooling.seconds:g}s", flush=True)
 
     async def persist(record: dict[str, Any], markdown: bool) -> None:
         async with write_lock:
@@ -1062,7 +1081,9 @@ def create_app(
                 decision: Decision | None = None
                 selected = False
                 while True:
-                    candidate = choose_member(pool, limiter, counts, exclude=tried)
+                    candidate = choose_member(
+                        pool, limiter, counts, exclude=tried, cooling=cooling
+                    )
                     if candidate is None:
                         break
                     decision = limiter.admit(candidate, estimated_input)
@@ -1281,6 +1302,9 @@ def create_app(
         if chat_request is not None and not (200 <= status < 300):
             raw = await _read_raw(upstream_response)
             headers = _forward_response_headers(upstream_response.headers)
+            # Cool the model that actually answered: for a Pool that is the
+            # resolved member, not the virtual name the Client asked for.
+            cool_down(routing_meta.get("resolved_model") or chat_request.model, status)
             await record_failure(
                 request,
                 chat_request,

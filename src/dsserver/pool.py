@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .ratelimit import RateLimiter
 
@@ -12,6 +13,12 @@ POOL_PREFIX = "pool:"
 _FAMILY = re.compile(r"gemini-(\d+)")
 _LITE = "flash-lite"
 _FLASH = "flash"
+
+# Statuses that indict the model rather than the request. A 400/401/403 is the
+# Client's or the key's problem, and cooling a sibling for it would only spread
+# one bad request across the whole Pool. 429 and 5xx mean "come back later",
+# which is exactly what a short Cooldown expresses (ADR 0011).
+COOLABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 # Google resets RPD at midnight Pacific Time. Expressed in Beijing time that
 # is 16:00 (UTC+8 vs PST UTC-8), so the local RPD day runs 16:00 -> 15:59:59
@@ -155,27 +162,74 @@ def rpd_counts(
     return counts
 
 
+class Cooldown:
+    """A short, per-model health window inside the Pool (ADR 0011).
+
+    An upstream 429/503 says nothing about the Bridge's own budget: that model
+    is refusing everyone right now. Without this, a member that always fails
+    looks *freer* than its siblings — `rpd_counts` only counts successes, so a
+    failing member keeps the lowest count and `choose_member` hands it every
+    request in a row. Marking it briefly makes the next request drift instead.
+
+    Deliberately in memory only: the Records already hold the failure history,
+    and a restart is a legitimate fresh opinion. Admission walls are *not*
+    recorded here — they have their own expiry in `RateLimiter`.
+    """
+
+    def __init__(
+        self,
+        seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.seconds = max(0.0, seconds)
+        self._clock = clock
+        self._until: dict[str, float] = {}
+
+    def mark(self, model: str) -> None:
+        """Cool `model` for the configured window; a no-op when disabled."""
+        if self.seconds <= 0:
+            return
+        self._until[model] = self._clock() + self.seconds
+
+    def active(self, model: str) -> bool:
+        """True while `model` is still inside its window."""
+        until = self._until.get(model)
+        if until is None:
+            return False
+        if self._clock() >= until:
+            del self._until[model]
+            return False
+        return True
+
+
 def choose_member(
     pool: ModelPool,
     limiter: RateLimiter,
     counts: Counter[str],
     *,
     exclude: frozenset[str] = frozenset(),
+    cooling: Cooldown | None = None,
 ) -> str | None:
     """Pick the member with the lowest same-day RPD, then most TPM/RPM headroom.
 
     `exclude` holds members already tried for this request (local-wall retry,
     issue 03). Returns None when no eligible member remains.
+
+    A Cooling member is ranked last rather than removed: a Pool whose members
+    are *all* cooling must still attempt one of them, or the Bridge would turn
+    a temporary upstream wobble into its own hard refusal.
     """
     eligible = [m for m in pool.members if m not in exclude]
     if not eligible:
         return None
 
     # Lowest RPD first; among ties prefer most TPM headroom, then RPM, then the
-    # pool's configured order (stable via the enumerate index).
+    # pool's configured order (stable via the enumerate index). A cooling
+    # member sorts after every fresh one, whatever its RPD says.
     ranked = sorted(
         enumerate(eligible),
         key=lambda pair: (
+            cooling is not None and cooling.active(pair[1]),
             counts[pair[1]],
             -limiter.headroom(pair[1])[0],
             -limiter.headroom(pair[1])[1],

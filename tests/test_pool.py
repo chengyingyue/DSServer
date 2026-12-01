@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 import pytest
 
 from dsserver.pool import (
+    COOLABLE_STATUSES,
     POOL_PREFIX,
+    Cooldown,
     ModelPool,
     _day_key,
     PoolConfigError,
@@ -155,6 +157,57 @@ def test_choose_member_excludes_tried_members():
 
     assert choose_member(pool, limiter, counts, exclude=frozenset({"gemini-3.8-flash"})) == "gemini-3.6-flash"
     assert choose_member(pool, limiter, counts, exclude=frozenset({"gemini-3.6-flash", "gemini-3.8-flash"})) is None
+
+
+def test_cooling_member_is_ranked_last_despite_lowest_rpd():
+    # A member that keeps failing never gains an RPD count, so it looks freest
+    # and would be picked forever. Cooling must outrank the RPD signal.
+    pool = ModelPool("p", ("gemini-3.6-flash", "gemini-3.8-flash"), "3", "flash")
+    limiter = RateLimiter(LIMITS, clock=lambda: 0.0)
+    cooling = Cooldown(60, clock=lambda: 0.0)
+    counts = {"gemini-3.6-flash": 5, "gemini-3.8-flash": 0}
+
+    assert choose_member(pool, limiter, counts, cooling=cooling) == "gemini-3.8-flash"
+    cooling.mark("gemini-3.8-flash")
+    assert choose_member(pool, limiter, counts, cooling=cooling) == "gemini-3.6-flash"
+
+
+def test_cooling_expires_after_its_window():
+    now = [0.0]
+    cooling = Cooldown(60, clock=lambda: now[0])
+    cooling.mark("gemini-3.8-flash")
+
+    now[0] = 59.9
+    assert cooling.active("gemini-3.8-flash")
+    now[0] = 60.0
+    assert not cooling.active("gemini-3.8-flash")
+
+
+def test_all_members_cooling_still_yields_a_member():
+    # Cooling is a preference, not a wall: the Bridge must not turn an upstream
+    # wobble into its own refusal.
+    pool = ModelPool("p", ("gemini-3.6-flash", "gemini-3.8-flash"), "3", "flash")
+    limiter = RateLimiter(LIMITS, clock=lambda: 0.0)
+    cooling = Cooldown(60, clock=lambda: 0.0)
+    counts = {"gemini-3.6-flash": 5, "gemini-3.8-flash": 0}
+    cooling.mark("gemini-3.6-flash")
+    cooling.mark("gemini-3.8-flash")
+
+    assert choose_member(pool, limiter, counts, cooling=cooling) == "gemini-3.8-flash"
+
+
+def test_cooldown_zero_seconds_is_a_noop():
+    cooling = Cooldown(0)
+    cooling.mark("gemini-3.6-flash")
+
+    assert not cooling.active("gemini-3.6-flash")
+
+
+def test_client_errors_are_not_coolable():
+    # A bad request or a bad key is not a model fault; cooling a sibling for it
+    # would spread one broken request across the whole Pool.
+    assert {429, 500, 502, 503, 504} <= COOLABLE_STATUSES
+    assert not COOLABLE_STATUSES & {400, 401, 403, 404}
 
 
 def test_rewrite_model_changes_only_top_level_model():

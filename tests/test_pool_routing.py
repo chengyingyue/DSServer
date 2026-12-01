@@ -9,7 +9,7 @@ from fastapi import FastAPI
 
 from dsserver.app import create_app
 from dsserver.config import Config
-from dsserver.pool import ModelPool
+from dsserver.pool import Cooldown, ModelPool
 from dsserver.ratelimit import RateLimit, RateLimiter
 
 from .conftest import Handler, client_for, read_records, streaming_response
@@ -66,12 +66,14 @@ def make_app(
     handler: Handler,
     counter: FixedCounter | None = None,
     limiter: RateLimiter | None = None,
+    cooldown: Cooldown | None = None,
 ) -> FastAPI:
     return create_app(
         config,
         upstream_transport=httpx.MockTransport(handler),
         token_counter=counter or FixedCounter(2),
         rate_limiter=limiter,
+        cooldown=cooldown,
     )
 
 
@@ -253,3 +255,74 @@ async def test_upstream_429_is_passed_through_without_retry(tmp_path):
     failures = [r for r in read_records(config) if r["kind"] == "failure"]
     assert failures[0]["response"]["source"] == "upstream"
     assert failures[0]["meta"]["requested_model"] == "pool:gemini-3-flash"
+
+
+def _limiter_favouring_38() -> RateLimiter:
+    """3.8 is the freest member, so it is picked first — the failure case."""
+    limiter = RateLimiter(
+        {
+            "gemini-3.6-flash": RateLimit(rpm=4, tpm=230000),
+            "gemini-3.8-flash": RateLimit(rpm=4, tpm=230000),
+        },
+        clock=lambda: 0.0,
+    )
+    limiter.admit("gemini-3.6-flash", 200000)
+    return limiter
+
+
+@pytest.mark.asyncio
+async def test_upstream_503_cools_the_member_for_the_next_request(tmp_path, capsys):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        calls.append(model)
+        if model == "gemini-3.8-flash":
+            payload = {"error": {"message": "currently experiencing high demand"}}
+            return streaming_response(503, json.dumps(payload).encode())
+        return ok_response(request)
+
+    config = make_config(tmp_path)
+    cooling = Cooldown(60, clock=lambda: 0.0)
+    app = make_app(config, handler, limiter=_limiter_favouring_38(), cooldown=cooling)
+    async with client_for(app) as client:
+        first = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+        second = await client.post(
+            "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+        )
+
+    assert first.status_code == 503
+    assert second.status_code == 200
+    assert calls == ["gemini-3.8-flash", "gemini-3.6-flash"], (
+        "a cooled member must not be handed the next request while a sibling is fresh"
+    )
+    assert "[cool] gemini-3.8-flash | status=503 | 60s" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_upstream_400_cools_nothing(tmp_path):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        calls.append(model)
+        if model == "gemini-3.8-flash":
+            payload = {"error": {"message": "invalid request"}}
+            return streaming_response(400, json.dumps(payload).encode())
+        return ok_response(request)
+
+    config = make_config(tmp_path)
+    cooling = Cooldown(60, clock=lambda: 0.0)
+    app = make_app(config, handler, limiter=_limiter_favouring_38(), cooldown=cooling)
+    async with client_for(app) as client:
+        for _ in range(2):
+            response = await client.post(
+                "/v1beta/openai/chat/completions", json=chat_body("pool:gemini-3-flash")
+            )
+            assert response.status_code == 400
+
+    assert calls == ["gemini-3.8-flash", "gemini-3.8-flash"], (
+        "a bad request is not a model fault; it must not punish a sibling"
+    )

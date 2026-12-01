@@ -120,6 +120,10 @@ _Avoid_: rate limit, budget, 限流
 The Bridge's pre-forward admission check on a Request, based on what it has admitted in the current window. Distinct from quotas enforced by the Upstream. A refusal reports `retry-after` as the wait until the window can admit this request again, not merely until its oldest event expires.
 _Avoid_: throttle, budget, 步数
 
+**Cooldown**（冷却）:
+A short, in-memory window during which a Pool member is ranked last for routing because the Upstream just refused it with a 429 or 5xx. A preference, not a wall: if every member is cooling the Pool still attempts one. Distinct from a Rate Limit, which is the Bridge's own admission check, and from a Quota, which is what the Upstream enforces; a Cooldown is the Bridge's opinion about a model's health. In memory only — the refusals that caused it are already Records.
+_Avoid_: backoff, circuit breaker, ban；退避、熔断、封禁
+
 **Request Rate**（请求速率）:
 The number of Requests the Bridge has admitted within the current window, measured before forwarding rather than reported by the Upstream.
 _Avoid_: step, turn, RPM

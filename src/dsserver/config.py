@@ -39,6 +39,9 @@ class Config:
     rate_limits: dict[str, RateLimit] = field(default_factory=dict)
     pools: dict[str, ModelPool] = field(default_factory=dict)
     gemini_thinking: bool = False
+    # Seconds a Pool member is skipped after an Upstream 429/5xx (ADR 0011).
+    # Zero disables cooling and restores the old always-pick-the-freest rule.
+    cooldown_seconds: float = 60.0
 
     def port_for(self, env: str) -> int:
         return self.test_port if env == "test" else self.port
@@ -100,6 +103,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
         rate_limits=rate_limits,
         pools=pools,
         gemini_thinking=bool(data.get("gemini_thinking", False)),
+        cooldown_seconds=float(data.get("cooldown_seconds", Config.cooldown_seconds)),
     )
 
 

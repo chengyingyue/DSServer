@@ -16,6 +16,13 @@ keep_raw_sse = true
 # reasoning_content deltas so clients can render the thinking process.
 gemini_thinking = true
 
+# A Pool member that just answered 429/5xx is ranked last for this many
+# seconds before it competes on RPD again. Without it, a member that always
+# fails keeps the lowest RPD count (rpd_counts only counts successes) and is
+# picked for every request in a row. Short on purpose: a nudge, not a circuit
+# breaker (ADR 0011). Set to 0 to disable.
+cooldown_seconds = 60
+
 # Ceilings sit below the provider's published limits, leaving headroom for
 # tokenizer drift and output tokens (Google counts both):
 # 250K TPM -> 230K TPM (~8% margin); 5 RPM -> 4 RPM; 15 RPM -> 12 RPM.
