@@ -17,10 +17,10 @@ keep_raw_sse = true
 gemini_thinking = true
 
 # A Pool member that just answered 429/5xx is ranked last for this many
-# seconds before it competes on RPD again. Without it, a member that always
-# fails keeps the lowest RPD count (rpd_counts only counts successes) and is
-# picked for every request in a row. Short on purpose: a nudge, not a circuit
-# breaker (ADR 0011). Set to 0 to disable.
+# seconds before it competes on RPD again. Upstream refusals now raise that
+# member's RPD too (ADR 0011), but the daily count drifts too slowly for a
+# burst: this short window steers the very next request away. Short on purpose:
+# a nudge, not a circuit breaker. Set to 0 to disable.
 cooldown_seconds = 60
 
 # Ceilings sit below the provider's published limits, leaving headroom for

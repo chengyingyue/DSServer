@@ -113,7 +113,7 @@ A named, configurable set of real models within one family and tier, addressed b
 _Avoid_: model group, virtual model, fallback chain；模型组、虚拟模型
 
 **Quota**（上游配额）:
-The Upstream's allowance for a single model, expressed as RPM, TPM, and RPD. Quotas are counted **per model**, independently — different models under the same account do not share one pool. RPD resets at **16:00 Beijing time** (midnight Pacific Time); the Bridge's local RPD day uses the same 16:00–15:59:59 CST boundary. Enforced by the Upstream; the Bridge can only observe them indirectly, through refusals and reported Usage. Distinct from a Rate Limit, which is the Bridge's own local and self-imposed check.
+The Upstream's allowance for a single model, expressed as RPM, TPM, and RPD. Quotas are counted **per model**, independently — different models under the same account do not share one pool. RPD resets at **16:00 Beijing time** (midnight Pacific Time); the Bridge's local RPD day uses the same 16:00–15:59:59 CST boundary. Google charges RPD for a Request that reaches it **even when the answer is a 429/5xx**; the Bridge's local estimate therefore counts both completed chats and upstream refusals, but not local admission walls, transport failures where no HTTP response landed, or 400/401/403 client errors (ADR 0011). Enforced by the Upstream; the Bridge can only observe it indirectly, through refusals and reported Usage. Distinct from a Rate Limit, which is the Bridge's own local and self-imposed check.
 _Avoid_: rate limit, budget, 限流
 
 **Rate Limit**（限流）:

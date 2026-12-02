@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
+from .models import CHAT_KIND, FAILURE_KIND
 from .ratelimit import RateLimiter
 
 POOL_PREFIX = "pool:"
@@ -19,6 +20,13 @@ _FLASH = "flash"
 # one bad request across the whole Pool. 429 and 5xx mean "come back later",
 # which is exactly what a short Cooldown expresses (ADR 0011).
 COOLABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+# Google charges RPD for a Request it accepted and then refused. A 400/401/403
+# is the Client's or the key's fault: it must not move Pool routing (ADR 0011).
+# Values match COOLABLE_STATUSES today but mean different things — quota
+# accounting here, model health there. Transport failures share 502/504 and
+# are excluded by _counts_toward_rpd.
+RPD_CHARGEABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 # Google resets RPD at midnight Pacific Time. Expressed in Beijing time that
 # is 16:00 (UTC+8 vs PST UTC-8), so the local RPD day runs 16:00 -> 15:59:59
@@ -136,22 +144,58 @@ def _day_key(ts: str) -> str:
     return beijing.date().isoformat()
 
 
+# The Bridge manufactures a body when no HTTP response ever arrived. Those
+# records carry `source="upstream"` like a genuine refusal but were never
+# charged by Google (ADR 0011). New records are tagged in meta; older ones are
+# recognised by this marker in the body.
+_TRANSPORT_BODY_MARKER = "DSServer upstream "
+
+
+def _counts_toward_rpd(record: Mapping[str, Any]) -> bool:
+    """Whether Google could have charged this Record against RPD.
+
+    Google counts a Request once it arrives, even when the answer is a 429 or
+    503 (ADR 0011). On 2026-12-02 the panel showed 5/20 for Gemini 4 Hydrogen
+    while the Bridge had only one successful `chat` Record: the other four
+    were upstream 503s. Three kinds must not be charged: a local admission
+    wall (`source="local"`) and a transport failure where no HTTP response
+    landed never reach Google; a 400/401/403 is a Client or key error and
+    must not move Pool routing (ADR 0011).
+    """
+    kind = record.get("kind")
+    if kind == CHAT_KIND:
+        return True
+    if kind != FAILURE_KIND:
+        return False
+    response = record.get("response") or {}
+    if response.get("source") != "upstream":
+        return False
+    if response.get("status") not in RPD_CHARGEABLE_STATUSES:
+        return False
+    meta = record.get("meta") or {}
+    if meta.get("transport_error"):
+        return False
+    return _TRANSPORT_BODY_MARKER not in str(response.get("body") or "")
+
+
 def rpd_counts(
     records: list[dict[str, Any]],
     members: tuple[str, ...],
     day: str | None = None,
 ) -> Counter[str]:
-    """Count today's forwarded requests per real model from the Facts Store.
+    """Count today's Google-charged requests per real model from the Facts Store.
 
-    RPD is a Google-side counter the Bridge cannot read directly. Records are
-    the Bridge's authoritative local mirror and survive a restart, so they are
-    the basis for the primary routing signal (ADR 0010).
+    This is every Request that reached the Upstream — completed chats and
+    upstream refusals alike — minus local admission walls and transport
+    failures (ADR 0011). RPD is a Google-side counter the Bridge cannot read
+    directly; Records are the authoritative local mirror and survive a
+    restart, so they remain the basis for the primary routing signal (ADR 0010).
     """
     target = day or _day_key(datetime.now(timezone.utc).isoformat())
     counts: Counter[str] = Counter({member: 0 for member in members})
     accepted = set(members)
     for record in records:
-        if record.get("kind") != "chat":
+        if not _counts_toward_rpd(record):
             continue
         if _day_key(str(record.get("ts", ""))) != target:
             continue
@@ -166,10 +210,10 @@ class Cooldown:
     """A short, per-model health window inside the Pool (ADR 0011).
 
     An upstream 429/503 says nothing about the Bridge's own budget: that model
-    is refusing everyone right now. Without this, a member that always fails
-    looks *freer* than its siblings — `rpd_counts` only counts successes, so a
-    failing member keeps the lowest count and `choose_member` hands it every
-    request in a row. Marking it briefly makes the next request drift instead.
+    is refusing everyone right now. Its RPD count now rises with the refusal
+    (ADR 0011), so a member that keeps failing drifts away on its own over the
+    day — but that is too slow for a burst. Marking it briefly steers the very
+    next request away instead.
 
     Deliberately in memory only: the Records already hold the failure history,
     and a restart is a legitimate fresh opinion. Admission walls are *not*

@@ -329,6 +329,8 @@ async def test_transport_error_answers_502_and_records_a_failure(tmp_path):
     assert failures[0]["response"]["source"] == "upstream"
     assert "RemoteProtocolError" in failures[0]["response"]["body"]
     assert "Server disconnected" in failures[0]["response"]["body"]
+    # No HTTP response landed, so Google cannot charge RPD for it (ADR 0011).
+    assert failures[0]["meta"]["transport_error"] is True
 
 
 @pytest.mark.asyncio

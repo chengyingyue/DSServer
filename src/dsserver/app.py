@@ -1251,7 +1251,9 @@ def create_app(
                 latency_ms(),
                 source="upstream",
                 estimated_input_tokens=estimated_input,
-                meta_extra=routing_meta,
+                # No HTTP response landed, so Google could not charge RPD;
+                # rpd_counts must exclude this Record (ADR 0011).
+                meta_extra={**routing_meta, "transport_error": True},
             )
             return JSONResponse(payload, status_code=status)
 

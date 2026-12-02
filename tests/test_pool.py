@@ -93,7 +93,7 @@ def test_rpd_counts_reads_resolved_model_and_survives_restart(tmp_path):
         {"kind": "chat", "ts": f"{today}T10:00:00+00:00", "request": {"model": "pool:gemini-3-flash"}, "meta": {"resolved_model": "gemini-3.8-flash"}},
         {"kind": "chat", "ts": f"{today}T11:00:00+00:00", "request": {"model": "gemini-3.6-flash"}},
         {"kind": "chat", "ts": yesterday, "request": {"model": "gemini-3.8-flash"}},
-        {"kind": "failure", "ts": f"{today}T12:00:00+00:00", "request": {"model": "gemini-3.8-flash"}},
+        {"kind": "failure", "ts": f"{today}T12:00:00+00:00", "request": {"model": "gemini-3.8-flash"}, "response": {"source": "local"}},
     ]
     counts = rpd_counts(
         records,
@@ -103,6 +103,55 @@ def test_rpd_counts_reads_resolved_model_and_survives_restart(tmp_path):
     assert counts["gemini-3.6-flash"] == 1
     assert counts["gemini-3.8-flash"] == 1
     assert counts["gemini-3-flash-preview"] == 0
+
+
+def test_rpd_counts_includes_upstream_refusals():
+    # 2026-12-02: the panel showed 5/20 for Hydrogen while the Bridge had one
+    # successful chat — the other four were upstream 503s (ADR 0011).
+    records = [
+        {"kind": "chat", "ts": "2026-12-02T08:03:42+00:00", "request": {"model": "gemini-4-hydrogen"}},
+    ]
+    for minute in (1, 3, 5, 8):
+        records.append({
+            "kind": "failure",
+            "ts": f"2026-12-02T08:0{minute}:00+00:00",
+            "request": {"model": "gemini-4-hydrogen"},
+            "response": {
+                "status": 503,
+                "source": "upstream",
+                "body": '[{"error":{"status":"UNAVAILABLE"}}]',
+            },
+        })
+    assert rpd_counts(records, ("gemini-4-hydrogen",), day="2026-12-02")["gemini-4-hydrogen"] == 5
+
+
+def test_rpd_counts_excludes_local_walls_and_transport_failures():
+    ts = "2026-12-02T09:44:08+00:00"
+    def failure(source, status, body, meta=None):
+        record = {
+            "kind": "failure",
+            "ts": ts,
+            "request": {"model": "pool:gemini-3-flash"},
+            "meta": {"resolved_model": "gemini-3.8-flash", **(meta or {})},
+            "response": {"status": status, "source": source, "body": body},
+        }
+        return record
+
+    records = [
+        failure("local", 429, "tpm ceiling"),
+        # Legacy transport failure: tagged only by the synthesised body.
+        failure("upstream", 502,
+                '{"error":{"message":"DSServer upstream transport error: ConnectError: no detail","type":"upstream_error","code":"ConnectError"}}'),
+        # New transport failure: explicit meta marker, no matter the body.
+        failure("upstream", 504, "anything", {"transport_error": True}),
+        {"kind": "other", "ts": ts, "request": {"path": "/v1/models"}, "response": {"status": 401}},
+        # A client/key error reached Google but must not move routing (ADR 0011).
+        failure("upstream", 400, '{"error":{"message":"invalid request"}}'),
+        failure("upstream", 429, '{"error":{"message":"quota exceeded"}}'),
+    ]
+    counts = rpd_counts(records, ("gemini-3.6-flash", "gemini-3.8-flash"), day="2026-12-02")
+    assert counts["gemini-3.8-flash"] == 1
+    assert counts["gemini-3.6-flash"] == 0
 
 
 def test_day_key_uses_beijing_1600_boundary():
@@ -160,8 +209,9 @@ def test_choose_member_excludes_tried_members():
 
 
 def test_cooling_member_is_ranked_last_despite_lowest_rpd():
-    # A member that keeps failing never gains an RPD count, so it looks freest
-    # and would be picked forever. Cooling must outrank the RPD signal.
+    # A cooling member is ranked last even when its daily RPD is still the
+    # lowest — the short window decides the *next* request before the daily
+    # count has drifted enough to do so (ADR 0011).
     pool = ModelPool("p", ("gemini-3.6-flash", "gemini-3.8-flash"), "3", "flash")
     limiter = RateLimiter(LIMITS, clock=lambda: 0.0)
     cooling = Cooldown(60, clock=lambda: 0.0)
