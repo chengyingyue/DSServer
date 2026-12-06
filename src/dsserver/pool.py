@@ -163,16 +163,24 @@ def _counts_toward_rpd(record: Mapping[str, Any]) -> bool:
     must not move Pool routing (ADR 0011).
     """
     kind = record.get("kind")
+    meta = record.get("meta") or {}
     if kind == CHAT_KIND:
-        return True
+        # An interruption puts a visible marker in the conversation markdown
+        # as a chat Record. Its companion failure Record is already charged;
+        # charging this one too would count one Google request twice.
+        return not meta.get("rpd_exempt")
     if kind != FAILURE_KIND:
         return False
+    # A request the owner (or the Client) cut short had already been sent to
+    # Google. Its manufactured 499 is not a normal chargeable status, but RPD
+    # was consumed when the request arrived, so it must move Pool routing.
+    if meta.get("reached_upstream"):
+        return True
     response = record.get("response") or {}
     if response.get("source") != "upstream":
         return False
     if response.get("status") not in RPD_CHARGEABLE_STATUSES:
         return False
-    meta = record.get("meta") or {}
     if meta.get("transport_error"):
         return False
     return _TRANSPORT_BODY_MARKER not in str(response.get("body") or "")
@@ -187,9 +195,12 @@ def rpd_counts(
 
     This is every Request that reached the Upstream — completed chats and
     upstream refusals alike — minus local admission walls and transport
-    failures (ADR 0011). RPD is a Google-side counter the Bridge cannot read
-    directly; Records are the authoritative local mirror and survive a
-    restart, so they remain the basis for the primary routing signal (ADR 0010).
+    failures (ADR 0011). A Request cut short by the Owner is still charged —
+    it reached Google — and is counted via `meta.reached_upstream`; its
+    companion markdown marker is exempt so it is not counted twice (ADR 0012).
+    RPD is a Google-side counter the Bridge cannot read directly; Records are
+    the authoritative local mirror and survive a restart, so they remain the
+    basis for the primary routing signal (ADR 0010).
     """
     target = day or _day_key(datetime.now(timezone.utc).isoformat())
     counts: Counter[str] = Counter({member: 0 for member in members})

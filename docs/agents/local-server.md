@@ -42,3 +42,13 @@ Tailscale. When one of them cannot connect, run
 Serve rule and the HTTPS path in one command. See `README.md` §Going remote.
 
 Diagnosing a Gemini 429 or a token-estimate gap: see `docs/agents/gemini-admission.md`.
+
+## Stopping a stuck request
+
+A request can sit on the Upstream for the full 600s timeout. The GUI's
+**Active requests** panel polls `GET /api/active` and each row has a **Stop**
+button (`POST /api/active/{id}/stop`). Hanging up the Client — WorkBuddy's own
+Stop button — also stops the request after a 2s grace period. Either way the
+Bridge writes a `failure` Record with status 499 and `reached_upstream=True`
+(so RPD still counts it) plus an interruption marker in the conversation
+markdown; see ADR 0012. The console prints `[interrupted] … | by=manual|client`.

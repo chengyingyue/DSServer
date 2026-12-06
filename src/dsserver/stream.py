@@ -19,13 +19,20 @@ class StreamResult:
     raw_sse: str
 
 
+# A live preview callback receives each decoded delta as it arrives. It is
+# synchronous on purpose: the GUI only needs a rolling text buffer, and an
+# await here would slow the SSE relay that the Client is waiting on.
+OnDelta = Callable[[str, str], None]  # (kind, text) where kind is content/reasoning
+
+
 class SSEAccumulator:
-    def __init__(self) -> None:
+    def __init__(self, on_delta: OnDelta | None = None) -> None:
         self._content: list[str] = []
         self._reasoning: list[str] = []
         self._tool_calls: dict[int, dict[str, Any]] = {}
         self._usage: dict[str, Any] | None = None
         self._finish_reason: str | None = None
+        self._on_delta = on_delta
 
     def feed(self, payload: str) -> None:
         payload = payload.strip()
@@ -51,8 +58,12 @@ class SSEAccumulator:
 
         if isinstance(delta.get("content"), str):
             self._content.append(delta["content"])
+            if self._on_delta is not None:
+                self._on_delta("content", delta["content"])
         if isinstance(delta.get("reasoning_content"), str):
             self._reasoning.append(delta["reasoning_content"])
+            if self._on_delta is not None:
+                self._on_delta("reasoning", delta["reasoning_content"])
         for tool_call in delta.get("tool_calls") or []:
             self._merge_tool_call(tool_call)
 
@@ -103,8 +114,9 @@ OnComplete = Callable[[StreamResult], Awaitable[None]]
 async def tee_sse(
     upstream_response: httpx.Response,
     on_complete: OnComplete,
+    on_delta: OnDelta | None = None,
 ) -> AsyncIterator[bytes]:
-    accumulator = SSEAccumulator()
+    accumulator = SSEAccumulator(on_delta=on_delta)
     buffer = b""
     raw_parts: list[bytes] = []
     try:

@@ -4,8 +4,10 @@ import asyncio
 import json
 import sys
 import time
-from collections.abc import Mapping
+import uuid
+from collections.abc import Awaitable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
@@ -81,6 +83,120 @@ from .tokens import (
     estimate_upload,
 )
 from .work import WorkCopyError, WorkStore
+
+
+# Live-preview tail kept per active request. Large enough to read a paragraph
+# of reasoning plus an answer, small enough that polling /api/active stays
+# cheap even with several requests in flight.
+PREVIEW_LIMIT = 2000
+
+
+@dataclass
+class ActiveRequest:
+    """One request currently waiting on the Upstream, as the GUI sees it."""
+
+    id: str
+    task: asyncio.Task[Any]
+    meta: dict[str, Any]
+    started: float
+    counter: Counter | None = None
+    stop_reason: str | None = None
+    done: bool = False
+    preview_content: str = ""
+    preview_reasoning: str = ""
+    output_tokens: int = 0
+
+    def feed_delta(self, kind: str, text: str) -> None:
+        """Append a decoded SSE delta to the rolling preview buffer.
+
+        Called synchronously from the SSE accumulator, so string assignment is
+        enough — the GIL keeps a concurrent `/api/active` read consistent.
+        Token counting is deliberately incremental: encoding each short delta
+        is cheap, whereas re-encoding the whole growing buffer on every chunk
+        would be quadratic. Counting deltas separately can split a token at a
+        boundary, so the total is an estimate — the GUI labels it as such.
+        """
+        if self.counter is not None and text:
+            self.output_tokens += self.counter.count(text)
+        if kind == "reasoning":
+            self.preview_reasoning = (self.preview_reasoning + text)[-PREVIEW_LIMIT:]
+        else:
+            self.preview_content = (self.preview_content + text)[-PREVIEW_LIMIT:]
+
+    def public(self) -> dict[str, Any]:
+        # `started` is a monotonic clock reading — useless to a human, and
+        # meaningless across processes. Report an elapsed count instead.
+        return {
+            "id": self.id,
+            "elapsed_s": round(time.monotonic() - self.started, 1),
+            "stop_reason": self.stop_reason,
+            "tokens": {
+                "input": self.meta.get("estimated_input_tokens"),
+                "output": self.output_tokens,
+            },
+            "preview": {
+                "content": self.preview_content,
+                "reasoning": self.preview_reasoning,
+            },
+            **{key: value for key, value in self.meta.items() if key != "started"},
+        }
+
+
+class ActiveRequestRegistry:
+    """In-memory pool of Requests that have reached the Upstream.
+
+    The Bridge is a single process, so a plain dict is enough: the GUI reads
+    it through ``/api/active`` and posts a Stop through ``/api/active/{id}/stop``.
+    Nothing is persisted — a stopped Request already wrote its Records before
+    the entry was removed, and a restart is a fresh opinion (ADR 0011).
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, ActiveRequest] = {}
+
+    def register(
+        self,
+        task: asyncio.Task[Any],
+        meta: dict[str, Any],
+        counter: Counter | None = None,
+    ) -> ActiveRequest:
+        entry = ActiveRequest(
+            id=uuid.uuid4().hex[:12],
+            task=task,
+            meta=dict(meta),
+            started=time.monotonic(),
+            counter=counter,
+        )
+        self._entries[entry.id] = entry
+        return entry
+
+    def unregister(self, request_id: str) -> None:
+        self._entries.pop(request_id, None)
+
+    def cancel(self, request_id: str, reason: str = "manual") -> ActiveRequest | None:
+        """Ask the request to stop. Returns the entry when it was still active."""
+        entry = self._entries.get(request_id)
+        if entry is None or entry.done:
+            return None
+        entry.stop_reason = reason
+        entry.task.cancel()
+        return entry
+
+    def list(self) -> list[dict[str, Any]]:
+        return [entry.public() for entry in self._entries.values()]
+
+
+# Closing the Client connection is the most common reason to stop waiting:
+# WorkBuddy's own Stop button simply hangs up. Give a short grace period so a
+# normal in-process request (and an ASGITransport test client, which reports a
+# synthetic disconnect right after the body) finishes before we listen.
+DISCONNECT_GRACE_SECONDS = 2.0
+DISCONNECT_POLL_SECONDS = 0.5
+
+# Nginx's "client closed request". Not an Upstream status — it tells the Client
+# this answer was cut short on purpose, not a model failure to retry blindly.
+INTERRUPTED_STATUS = 499
+
 
 HOP_BY_HOP_HEADERS = {
     "connection",
@@ -312,6 +428,8 @@ def create_app(
     token_counter: Counter | None = None,
     rate_limiter: RateLimiter | None = None,
     cooldown: Cooldown | None = None,
+    *,
+    enable_disconnect_watch: bool = True,
 ) -> FastAPI:
     counter = token_counter if token_counter is not None else TokenCounter(config.tokenizer_dir)
     limiter = rate_limiter if rate_limiter is not None else RateLimiter(config.rate_limits)
@@ -323,6 +441,7 @@ def create_app(
         headers={"accept-encoding": "identity"},
     )
     store = Store(config.log_path)
+    registry = ActiveRequestRegistry()
     index = ConversationIndex.from_records(store.records)
     write_conversations_dir(config, index.conversations)
     write_index(config, index.conversations)
@@ -556,6 +675,21 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     async def gui_root() -> HTMLResponse:
         return HTMLResponse(INDEX_HTML, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/active")
+    async def active_requests() -> JSONResponse:
+        """Requests currently waiting on an Upstream, for the Stop panel."""
+        return JSONResponse({"active": registry.list()})
+
+    @app.post("/api/active/{request_id}/stop")
+    async def stop_request(request_id: str) -> JSONResponse:
+        """Pull the plug on one active request. RPD still counts it."""
+        entry = registry.cancel(request_id, reason="manual")
+        if entry is None:
+            return JSONResponse(
+                {"ok": False, "error": "request is not active"}, status_code=404
+            )
+        return JSONResponse({"ok": True, "id": request_id, "model": entry.meta.get("model")})
 
     @app.post("/api/tokens")
     async def count_tokens(request: Request) -> Response:
@@ -1210,6 +1344,140 @@ def create_app(
             wait_parts.append("replay")
         wait_label = " ".join(wait_parts)
 
+        # ---- interruption support --------------------------------------
+        # Register before the first blocking Upstream call so the GUI can see
+        # this Request and stop it. `task.cancel()` is the only primitive that
+        # reaches an in-flight `httpx` send, so that is what Stop uses; the
+        # blocking awaits below turn it into Records before re-raising.
+        current = asyncio.current_task()
+        assert current is not None
+        entry = registry.register(
+            current,
+            {
+                "model": wait_model,
+                "stage": "starting",
+                "stream": chat_request.stream if chat_request is not None else False,
+                "estimated_input_tokens": estimated_input,
+            },
+            counter=counter,
+        )
+        watcher: asyncio.Task[None] | None = None
+
+        def _cleanup(_task: asyncio.Task[Any]) -> None:
+            # A done callback runs on every exit path (return, error, cancel),
+            # so the GUI never keeps a stale entry after the request ended.
+            entry.done = True
+            if watcher is not None and not watcher.done():
+                watcher.cancel()
+            registry.unregister(entry.id)
+
+        def _interrupted_payload(stopped_by: str) -> dict[str, Any]:
+            cause = (
+                "via the GUI Stop button"
+                if stopped_by == "manual"
+                else "because the Client disconnected"
+            )
+            return {
+                "error": {
+                    "message": (
+                        f"DSServer request interrupted {cause}. The request had "
+                        "already reached the Upstream, so it still counts toward RPD."
+                    ),
+                    "type": "interrupted_request_error",
+                    "code": "request_interrupted",
+                    "interrupted_by": stopped_by,
+                }
+            }
+
+        async def record_interrupted() -> None:
+            """Leave a failure Record and a visible marker in the conversation."""
+            reason = entry.stop_reason or "manual"
+            latency = int((time.monotonic() - entry.started) * 1000)
+            resolved = routing_meta.get("resolved_model") or (
+                chat_request.model if chat_request is not None else None
+            )
+            payload = _interrupted_payload(reason)
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            # Google received this request before we cut the answer short, so
+            # mark it `reached_upstream`: pool.py counts it toward RPD even
+            # though 499 is not a normal chargeable status (ADR 0011).
+            await record_failure(
+                request,
+                chat_request,
+                INTERRUPTED_STATUS,
+                raw,
+                latency,
+                source="upstream",
+                estimated_input_tokens=estimated_input,
+                meta_extra={
+                    **routing_meta,
+                    "resolved_model": resolved,
+                    "interrupted": True,
+                    "interrupted_by": reason,
+                    "reached_upstream": True,
+                },
+            )
+            if chat_request is not None:
+                # Failure Records never render into conversation markdown.
+                # This companion chat Record puts an unmistakable line in the
+                # session the owner reads; `rpd_exempt` avoids double counting.
+                actor = "the user (GUI Stop)" if reason == "manual" else "the Client disconnect"
+                marker = build_exchange(
+                    CHAT_KIND,
+                    build_client_info(request.headers, config.header_whitelist),
+                    chat_request.to_request_dict(request.url.path),
+                    build_chat_response(
+                        INTERRUPTED_STATUS,
+                        None,
+                        "interrupt",
+                        {
+                            "role": "assistant",
+                            "content": f"⚠️ Request interrupted by {actor}.",
+                        },
+                    ),
+                    {
+                        "latency_ms": latency,
+                        "upstream": upstream_host,
+                        "interrupted": True,
+                        "rpd_exempt": True,
+                        **routing_meta,
+                    },
+                )
+                await persist(marker.to_dict(), markdown=True)
+            print(
+                f"[interrupted] {resolved or '?'} | by={reason} | {latency}ms | "
+                "request reached upstream, RPD still counts",
+                flush=True,
+            )
+
+        async def interruptible(awaitable: Awaitable[Any], stage: str) -> Any:
+            """Await one Upstream phase, recording a Stop if it is cancelled."""
+            entry.meta["stage"] = stage
+            try:
+                return await awaitable
+            except asyncio.CancelledError:
+                # `shield` keeps both Records from being cancelled halfway
+                # through the write lock while this task is unwinding.
+                await asyncio.shield(record_interrupted())
+                raise
+
+        async def watch_disconnect() -> None:
+            """Treat a hung-up Client as a Stop, without polling a fast request."""
+            await asyncio.sleep(DISCONNECT_GRACE_SECONDS)
+            while not entry.done:
+                try:
+                    gone = await request.is_disconnected()
+                except (RuntimeError, OSError):
+                    return
+                if gone:
+                    registry.cancel(entry.id, reason="client")
+                    return
+                await asyncio.sleep(DISCONNECT_POLL_SECONDS)
+
+        if enable_disconnect_watch:
+            watcher = asyncio.create_task(watch_disconnect())
+        current.add_done_callback(_cleanup)
+
         started = time.perf_counter()
         latency_ms = lambda: int((time.perf_counter() - started) * 1000)
         upstream_request = client.build_request(
@@ -1227,7 +1495,9 @@ def create_app(
         upstream_response: httpx.Response | None = None
         async with _upstream_heartbeat(wait_label):
             try:
-                upstream_response = await client.send(upstream_request, stream=True)
+                upstream_response = await interruptible(
+                    client.send(upstream_request, stream=True), "waiting_headers"
+                )
             except httpx.TransportError as error:
                 transport_error = error
 
@@ -1262,7 +1532,7 @@ def create_app(
 
         if thinking_replay and 200 <= status < 300:
             async with _upstream_heartbeat(wait_label, since=started):
-                raw = await _read_raw(upstream_response)
+                raw = await interruptible(_read_raw(upstream_response), "reading_body")
             headers = {
                 name: value
                 for name, value in _forward_response_headers(upstream_response.headers).items()
@@ -1274,6 +1544,15 @@ def create_app(
             except (ValueError, TypeError):
                 await record_other(request, status, elapsed)
                 return Response(content=raw, status_code=status, headers=headers)
+            # Thinking replay is a non-streaming upstream call: the whole answer
+            # arrives at once, then we synthesise SSE deltas. There are no live
+            # tokens to watch during the wait, so fill the preview from the
+            # parsed result — the viewer still shows what came back.
+            entry.meta["stage"] = "replay"
+            if result.reasoning_content:
+                entry.feed_delta("reasoning", result.reasoning_content)
+            if result.content:
+                entry.feed_delta("content", result.content)
             if chat_request is None:  # pragma: no cover - guarded by thinking_replay
                 return Response(content=raw, status_code=status, headers=headers)
             message: dict[str, Any] = {"role": "assistant", "content": result.content}
@@ -1304,7 +1583,7 @@ def create_app(
             )
 
         if chat_request is not None and 200 <= status < 300 and not chat_request.stream:
-            raw = await _read_raw(upstream_response)
+            raw = await interruptible(_read_raw(upstream_response), "reading_body")
             headers = _forward_response_headers(upstream_response.headers)
             elapsed = latency_ms()
             try:
@@ -1353,14 +1632,18 @@ def create_app(
                 )
                 await persist(record.to_dict(), markdown=True)
 
+            def on_delta(kind: str, text: str) -> None:
+                entry.meta["stage"] = "streaming"
+                entry.feed_delta(kind, text)
+
             return StreamingResponse(
-                tee_sse(upstream_response, on_complete),
+                tee_sse(upstream_response, on_complete, on_delta=on_delta),
                 status_code=status,
                 headers=response_headers,
             )
 
         if chat_request is not None and not (200 <= status < 300):
-            raw = await _read_raw(upstream_response)
+            raw = await interruptible(_read_raw(upstream_response), "reading_body")
             headers = _forward_response_headers(upstream_response.headers)
             # Cool the model that actually answered: for a Pool that is the
             # resolved member, not the virtual name the Client asked for.

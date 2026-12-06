@@ -8,7 +8,15 @@
 </head>
 <body>
 <div class="wrap">
-<div class="page"><h1>DSServer</h1><span class="tag">local bridge &middot; gui v13</span></div>
+<div class="page"><h1>DSServer</h1><span class="tag">local bridge &middot; gui v14</span></div>
+
+<details class="section" id="section-active" open>
+  <summary><svg class="icon chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg><span>Active requests</span><span class="count" id="active-count"></span></summary>
+  <div class="body">
+    <p class="muted" id="active-empty">No request is waiting on the Upstream.</p>
+    <div id="active-list"></div>
+  </div>
+</details>
 
 <details class="section" id="section-epub" open>
   <summary><svg class="icon chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg><span>EPUB</span></summary>
@@ -98,6 +106,25 @@
   </div>
   <h2 id="viewer-title"></h2>
   <div id="viewer-body"></div>
+</dialog>
+
+<dialog id="stream-viewer">
+  <div class="toolbar" style="justify-content: flex-end;">
+    <button class="icon-btn" id="stream-viewer-close" title="Close"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <h2 id="stream-viewer-title">Live stream</h2>
+  <div class="stream-meta muted" id="stream-viewer-meta"></div>
+  <div class="stream-block">
+    <div class="stream-label muted">Reasoning</div>
+    <pre class="stream-text" id="stream-reasoning"></pre>
+  </div>
+  <div class="stream-block">
+    <div class="stream-label muted">Answer</div>
+    <pre class="stream-text" id="stream-content"></pre>
+  </div>
+  <div class="toolbar" style="justify-content: flex-end; margin-top: 0.7rem;">
+    <button class="btn" id="stream-viewer-stop">Stop request</button>
+  </div>
 </dialog>
 
 <dialog id="folder-picker">

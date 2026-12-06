@@ -112,6 +112,125 @@ function confirmDialog(message) {
   });
 }
 
+// Which active request the live-stream dialog is following. Empty = closed.
+let streamWatchId = '';
+
+async function loadActive() {
+  try {
+    const response = await fetch('/api/active');
+    const body = await response.json();
+    const active = body.active || [];
+    renderActive(active);
+    if (streamWatchId) renderStreamWatch(active);
+  } catch (error) {
+    document.getElementById('active-count').textContent = 'unavailable';
+  }
+}
+
+function tokenSummary(entry) {
+  const tokens = entry.tokens || {};
+  const input = tokens.input == null ? '—' : tokens.input.toLocaleString();
+  const output = (tokens.output || 0).toLocaleString();
+  return 'in ' + input + ' · out ' + output;
+}
+
+function renderActive(active) {
+  const list = document.getElementById('active-list');
+  const empty = document.getElementById('active-empty');
+  document.getElementById('active-count').textContent = active.length ? String(active.length) : '';
+  empty.hidden = active.length > 0;
+  list.replaceChildren();
+  for (const entry of active) {
+    const row = document.createElement('div');
+    row.className = 'node-row';
+
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = entry.model || '?';
+    name.title = entry.id;
+
+    const meta = document.createElement('span');
+    meta.className = 'conv-meta';
+    const parts = ['#' + entry.id, entry.elapsed_s + 's', tokenSummary(entry)];
+    if (entry.stage) parts.push(entry.stage);
+    if (entry.stream) parts.push('stream');
+    meta.textContent = parts.join(' · ');
+
+    const watch = iconButton('eye', 'Watch live stream', () => openStreamWatch(entry.id));
+    const stop = document.createElement('button');
+    stop.className = 'btn danger';
+    stop.textContent = 'Stop';
+    stop.title = 'Interrupt this request; it still counts toward RPD';
+    stop.addEventListener('click', async () => {
+      stop.disabled = true;
+      stop.textContent = 'Stopping…';
+      try {
+        await fetch('/api/active/' + encodeURIComponent(entry.id) + '/stop', { method: 'POST' });
+        await loadActive();
+      } catch (error) {
+        stop.disabled = false;
+        stop.textContent = 'Stop';
+      }
+    });
+
+    const actions = document.createElement('span');
+    actions.className = 'actions';
+    actions.append(watch, stop);
+    row.append(name, meta, actions);
+    list.appendChild(row);
+  }
+}
+
+function openStreamWatch(id) {
+  streamWatchId = id;
+  const dialog = document.getElementById('stream-viewer');
+  document.getElementById('stream-viewer-title').textContent = 'Live stream · #' + id;
+  document.getElementById('stream-viewer-stop').disabled = false;
+  document.getElementById('stream-reasoning').textContent = '';
+  document.getElementById('stream-content').textContent = '';
+  dialog.showModal();
+  loadActive();
+}
+
+function closeStreamWatch() {
+  streamWatchId = '';
+  const dialog = document.getElementById('stream-viewer');
+  if (dialog.open) dialog.close();
+}
+
+function renderStreamWatch(active) {
+  const entry = active.find((item) => item.id === streamWatchId);
+  const reasoning = document.getElementById('stream-reasoning');
+  const content = document.getElementById('stream-content');
+  const meta = document.getElementById('stream-viewer-meta');
+  const stopButton = document.getElementById('stream-viewer-stop');
+
+  if (!entry) {
+    // The request finished (or was stopped) between two polls. Keep the last
+    // text on screen, mark it ended, and disable the Stop button.
+    meta.textContent = 'Request finished — this is the last preview.';
+    stopButton.disabled = true;
+    return;
+  }
+
+  const parts = [entry.model || '?', entry.elapsed_s + 's', tokenSummary(entry)];
+  if (entry.stage) parts.push(entry.stage);
+  if (entry.stop_reason) parts.push('stop=' + entry.stop_reason);
+  meta.textContent = parts.join(' · ');
+  stopButton.disabled = Boolean(entry.stop_reason);
+
+  const preview = entry.preview || {};
+  updateStreamText(reasoning, preview.reasoning || '');
+  updateStreamText(content, preview.content || '');
+}
+
+function updateStreamText(element, text) {
+  if (element.textContent === text) return;
+  const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+  element.textContent = text;
+  if (atBottom) element.scrollTop = element.scrollHeight;
+}
+
 async function loadConversations() {
   const [convResponse, folderResponse] = await Promise.all([
     fetch('/api/conversations'),
@@ -1090,6 +1209,19 @@ function jumpToLine(lineIndex) {
 document.getElementById('viewer-close').addEventListener('click', () => {
   document.getElementById('viewer').close();
 });
+document.getElementById('stream-viewer-close').addEventListener('click', closeStreamWatch);
+document.getElementById('stream-viewer').addEventListener('close', () => { streamWatchId = ''; });
+document.getElementById('stream-viewer-stop').addEventListener('click', async () => {
+  if (!streamWatchId) return;
+  const button = document.getElementById('stream-viewer-stop');
+  button.disabled = true;
+  try {
+    await fetch('/api/active/' + encodeURIComponent(streamWatchId) + '/stop', { method: 'POST' });
+    await loadActive();
+  } catch (error) {
+    button.disabled = false;
+  }
+});
 document.getElementById('conv-new-folder').addEventListener('click', () => createFolder(''));
 document.getElementById('conv-move-selected').addEventListener('click', moveSelected);
 document.getElementById('folder-picker-cancel').addEventListener('click', () => {
@@ -1121,6 +1253,8 @@ document.getElementById('work-content').addEventListener('input', renderOutline)
 
 setupTokenDrop();
 
+loadActive();
+setInterval(loadActive, 2000);
 loadConversations();
 loadEpub();
 loadWorkList();
