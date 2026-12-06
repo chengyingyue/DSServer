@@ -31,6 +31,17 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $logPath = Join-Path $root "dsserver-$Config-$Env.log"
 
+# Every console window starts out looking identical, so a log follower that
+# does not name itself is indistinguishable from any other black window.
+# The port mirrors config.port_for(): gemini 8788/8790, deepseek 8787/8789.
+$port = if ($Config -eq 'gemini') { if ($Env -eq 'test') { 8790 } else { 8788 } }
+        else { if ($Env -eq 'test') { 8789 } else { 8787 } }
+try {
+    $Host.UI.RawUI.WindowTitle = "DSServer $port · $Config-$Env · log"
+} catch {
+    # A host without a title bar (redirected output) is not an error here.
+}
+
 if (-not (Test-Path $logPath)) {
     Write-Host "Log not found: $logPath" -ForegroundColor Red
     exit 1

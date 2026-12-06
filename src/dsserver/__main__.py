@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import socket
 import sys
+from pathlib import Path
 
 import uvicorn
 
@@ -26,6 +27,25 @@ def refuse_busy_port(host: str, port: int) -> None:
                 file=sys.stderr,
             )
             raise SystemExit(1)
+
+
+def name_console(title: str) -> None:
+    """Label this process's console window, if it has one.
+
+    Several dsserver instances and log followers run side by side, and every
+    console starts out as an identical blank black window — impossible to tell
+    apart in a taskbar or a Windows Terminal tab strip. Naming it here means
+    the window says which port and config it belongs to. Best effort: a process
+    started without a console (or off Windows) simply has nothing to name.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleTitleW(title)
+    except Exception:
+        pass
 
 
 def main() -> None:
@@ -91,6 +111,8 @@ def main() -> None:
         return
 
     port = config.port_for(args.env)
+    label = Path(args.config).stem.replace("config-", "").replace("config", "dsserver")
+    name_console(f"DSServer {port} · {label} · {args.env}")
     refuse_busy_port(config.bind, port)
     print(f"Serving on {config.bind}:{port} ({args.env})")
     # Our own [chat]/[failure] lines already log every proxied exchange with

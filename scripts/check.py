@@ -11,6 +11,9 @@ SVG_NS = "http://www.w3.org/2000/svg"
 
 
 def run(label: str, args: list[str]) -> bool:
+    # No CREATE_NO_WINDOW here: a child that allocates its own console writes to
+    # that console instead of the inherited stdout, and the pytest/mypy output
+    # this script exists to show would vanish.
     print(f"\n== {label} ==", flush=True)
     result = subprocess.run(args, cwd=ROOT)
     return result.returncode == 0

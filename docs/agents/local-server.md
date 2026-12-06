@@ -14,9 +14,26 @@ map: `README.md` §Configure.
 
 Console diagnostics (`prompt=`, `status=`, `est=`, `gap=`, and `[failure]`
 lines) are emitted by `log_chat_tokens` / `log_failure` in `src/dsserver/app.py`.
-Task Scheduler-launched processes have no console, so `start_persistent.py`
-redirects stdout/stderr to `dsserver-<label>-<env>.log` / `.err.log`; `__main__.py`
-forces UTF-8 on both streams.
+The server runs with no console window at all: `start_persistent.py` registers
+Task Scheduler to run `pythonw.exe scripts/serve_detached.py`, and that launcher
+opens `dsserver-<label>-<env>.log` / `.err.log` and hands them to the server as
+inherited handles. `__main__.py` forces UTF-8 on both streams.
+
+Two rules keep the desktop free of black windows — break either and a console
+appears, because a console-less parent forces every console child to allocate a
+fresh, *visible* console:
+
+1. Never make `cmd.exe` a task action. It was, and each bridge left a permanent
+   black `cmd.exe` window on the desktop for the life of the server.
+2. Pass `CREATE_NO_WINDOW` to **every** console child spawned from a console-less
+   parent — `restart.py` and `status.py` import `NO_WINDOW` for this. Do **not**
+   use `DETACHED_PROCESS` for the server: the venv's `python.exe` is a
+   trampoline that starts the real interpreter as its own child, and a detached
+   parent leaves that child to allocate a visible console.
+
+`scripts/check.py` is the exception: it must *not* pass `CREATE_NO_WINDOW`,
+because a child that allocates its own console writes to that console instead of
+the inherited stdout, and the pytest/mypy output would vanish.
 
 For a service that must survive agent tool calls, use
 `uv run python scripts/start_persistent.py --env prod` (uv fallback:

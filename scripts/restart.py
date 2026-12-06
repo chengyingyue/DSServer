@@ -13,6 +13,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+# Every console program this module spawns must carry this flag. Without it a
+# child of a console-less parent (pythonw, the sandbox runner behind an agent
+# tool call) gets a brand-new console window, which is the black window that
+# used to flash for ~80ms whenever netstat or taskkill ran.
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
 def port_for(env: str, config_name: str = "config.toml") -> int:
@@ -39,6 +44,7 @@ def find_pid_on_port(port: int) -> int | None:
                 capture_output=True,
                 text=True,
                 errors="replace",
+                creationflags=NO_WINDOW,
             ).stdout
             if output is None:
                 return None
@@ -59,6 +65,7 @@ def find_pid_on_port(port: int) -> int | None:
             ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
+            creationflags=NO_WINDOW,
         ).stdout
         for line in output.splitlines():
             try:
@@ -70,11 +77,34 @@ def find_pid_on_port(port: int) -> int | None:
     return None
 
 
-def stop_pid(pid: int) -> None:
+def lifecycle(message: str) -> None:
+    """Record a start or stop in a file nothing else holds open.
+
+    The per-run log is opened by the wrapper's ``>>`` redirection for the whole
+    life of the server, which locks it against every other writer: appending
+    there raises PermissionError and turns a successful stop into a crash.
+    This file is only ever opened for the duration of one append, so it is the
+    one place an audit line can land. Best effort — losing the note is better
+    than failing a stop that already happened.
+    """
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with (ROOT / "dsserver-lifecycle.log").open("a", encoding="utf-8") as handle:
+            handle.write(f"[{stamp}] {message}\n")
+    except OSError:
+        pass
+
+
+def stop_pid(pid: int, config_name: str = "config.toml", env: str = "prod") -> None:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F"],
+            capture_output=True,
+            creationflags=NO_WINDOW,
+        )
     else:
         os.kill(pid, signal.SIGTERM)
+    lifecycle(f"stopped pid={pid} config={config_name} env={env} by=restart.py")
 
 
 def wait_for_port(port: int, timeout: float = 5.0) -> bool:
@@ -107,7 +137,7 @@ def stop(env: str, config_name: str = "config.toml") -> None:
         if pid is None:
             print(f"no dsserver listening on port {port} ({name})")
             continue
-        stop_pid(pid)
+        stop_pid(pid, config_name, name)
         if wait_for_port(port):
             print(f"stopped dsserver ({name}) on port {port}, pid {pid}")
         else:
@@ -144,6 +174,9 @@ def start(env: str, port: int, config_name: str = "config.toml") -> None:
                 start_new_session=True,
             )
     print(f"started dsserver ({env}) on port {port}, pid {process.pid}")
+    lifecycle(
+        f"started pid={process.pid} config={config_name} env={env} port={port} by=restart.py"
+    )
     print(f"logs: {log_path.name}, {error_path.name}")
 
 
@@ -168,7 +201,7 @@ def main() -> None:
         if not args.restart:
             print(f"port {port} is already in use by pid {pid}; rerun with --restart")
             raise SystemExit(1)
-        stop_pid(pid)
+        stop_pid(pid, args.config, args.env)
         if not wait_for_port(port):
             print(f"port {port} is still in use after stopping pid {pid}")
             raise SystemExit(1)

@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from restart import find_pid_on_port, port_for, wait_for_http  # noqa: E402
+from restart import find_pid_on_port, lifecycle, port_for, wait_for_http  # noqa: E402
 
 
 def ps_quote(value: str) -> str:
@@ -19,33 +19,31 @@ def ps_quote(value: str) -> str:
 
 
 def powershell(command: str) -> subprocess.CompletedProcess[str]:
+    # CREATE_NO_WINDOW keeps the registration step from flashing a console
+    # window, which matters when the watchdog calls this every few minutes.
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         capture_output=True,
         text=True,
         errors="replace",
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
 
 
-def redirect_command(python: str, argument: str, log: Path, error: Path) -> str:
-    """Build the cmd.exe /c command that routes a child's output to log files.
-
-    Kept pure so a unit test can assert the PowerShell quoting and redirection
-    without launching Task Scheduler.
-    """
-    return (
-        f'/c ""{python}" {argument} >> "{log}" 2>> "{error}""'
-    )
+def launcher_argument(config_name: str, env: str, launcher: Path) -> str:
+    """Quote the arguments Task Scheduler hands to ``pythonw.exe``."""
+    config_arg = f'"{config_name}"' if " " in config_name else config_name
+    return f'"{launcher}" --config {config_arg} --env {env}'
 
 
 def scheduled_task_command(
-    task: str, wrapped: str, workdir: Path
+    task: str, executable: Path, argument: str, workdir: Path
 ) -> str:
     return "\n".join(
         [
             "$ErrorActionPreference = 'Stop'",
-            f"$action = New-ScheduledTaskAction -Execute 'cmd.exe' "
-            f"-Argument {ps_quote(wrapped)} -WorkingDirectory {ps_quote(str(workdir))}",
+            f"$action = New-ScheduledTaskAction -Execute {ps_quote(str(executable))} "
+            f"-Argument {ps_quote(argument)} -WorkingDirectory {ps_quote(str(workdir))}",
             "$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)",
             f"Register-ScheduledTask -TaskName {ps_quote(task)} -Action $action "
             "-Trigger $trigger -Force | Out-Null",
@@ -71,15 +69,17 @@ def main() -> None:
         raise SystemExit(f"port {port} is already in use by pid {existing}")
 
     task = f"DSServerPersistent-{args.env}-{uuid.uuid4().hex[:8]}"
-    config_arg = f'"{args.config}"' if " " in args.config else args.config
-    argument = f"-m dsserver serve --config {config_arg} --env {args.env}"
+    # pythonw.exe runs the launcher with no console, and the launcher starts the
+    # server with CREATE_NO_WINDOW. Nothing in this chain can draw a window.
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.exists():
+        raise SystemExit(f"pythonw.exe not found next to {sys.executable}")
+    launcher = ROOT / "scripts" / "serve_detached.py"
+    argument = launcher_argument(args.config, args.env, launcher)
     label = Path(args.config).stem.replace("config", "dsserver")
     log_path = ROOT / f"{label}-{args.env}.log"
     error_path = ROOT / f"{label}-{args.env}.err.log"
-    # Task Scheduler has no console: route stdout/stderr to the same files
-    # restart.py uses, so the console diagnostics stay inspectable.
-    wrapped = redirect_command(sys.executable, argument, log_path, error_path)
-    command = scheduled_task_command(task, wrapped, ROOT)
+    command = scheduled_task_command(task, pythonw, argument, ROOT)
 
     result = powershell(command)
     if result.returncode != 0:
@@ -102,6 +102,10 @@ def main() -> None:
             raise SystemExit(f"ready but could not find listening pid on {port}")
         print(f"started dsserver ({args.env}) on port {port}, pid {pid}")
         print(f"ready: http://127.0.0.1:{port}/")
+        lifecycle(
+            f"started pid={pid} config={args.config} env={args.env} port={port}"
+            " by=start_persistent.py"
+        )
     finally:
         cleanup = powershell(
             "$ErrorActionPreference = 'Stop'; "

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from restart import find_pid_on_port, port_for  # noqa: E402
+from restart import NO_WINDOW, find_pid_on_port, port_for  # noqa: E402
 
 INSTANCES = (
     ("DeepSeek", "config.toml"),
@@ -32,6 +32,7 @@ def process_started(pid: int) -> str | None:
             capture_output=True,
             text=True,
             errors="replace",
+            creationflags=NO_WINDOW,
         )
         if result.returncode != 0:
             return None
@@ -50,6 +51,7 @@ def last_commit_time() -> str | None:
         capture_output=True,
         text=True,
         errors="replace",
+        creationflags=NO_WINDOW,
     )
     if result.returncode != 0:
         return None
