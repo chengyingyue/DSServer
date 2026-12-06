@@ -50,7 +50,7 @@ async def test_console_prints_token_summary(config, capsys):
     app = build_app(config, _usage_handler(74000, 15000))
     async with client_for(app) as client:
         await client.post(
-            "/chat/completions", json={"messages": [{"role": "user", "content": "Hi"}]}
+            "/chat/completions", json={"model": "deepseek-flash", "messages": [{"role": "user", "content": "Hi"}]}
         )
 
     out = capsys.readouterr().out
@@ -63,6 +63,7 @@ async def test_console_prints_token_summary(config, capsys):
     assert "msgs=1" in out
     assert "est=1" in out
     assert "gap=+73,999" in out
+    assert "deepseek-flash" in out.replace("\033[36m", "").replace("\033[0m", "")
 
 
 async def test_console_prints_failure_summary(config, capsys):

@@ -58,7 +58,16 @@ function Write-Line([string]$line) {
         $color = 'Cyan'
     }
 
-    if ($useBg) {
+    # Model id sits between the "[tag] HH:MM:SS " prefix and the first " | ".
+    # Highlight just that slice and use -NoNewline so the severity colour of
+    # the rest of the line is preserved. Do NOT bake ANSI codes into the log
+    # file itself: Write-Host would then have its colour reset by \033[0m.
+    $modelMatch = [regex]::Match($line, '^(\[[^\]]+\] \d{2}:\d{2}:\d{2} )([^|]+?)( \| .*)$')
+    if ($modelMatch.Success) {
+        $prefix = $modelMatch.Groups[1].Value
+        $model = $modelMatch.Groups[2].Value.TrimEnd()
+        $rest = $modelMatch.Groups[3].Value
+        if ($useBg) {
         Write-Host $line -ForegroundColor $color -BackgroundColor 'Black'
     } else {
         Write-Host $line -ForegroundColor $color

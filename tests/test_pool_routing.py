@@ -301,7 +301,8 @@ async def test_upstream_503_cools_the_member_for_the_next_request(tmp_path, caps
     assert calls == ["gemini-3.8-flash", "gemini-3.6-flash"], (
         "a cooled member must not be handed the next request while a sibling is fresh"
     )
-    assert "[cool] gemini-3.8-flash | status=503 | 60s" in capsys.readouterr().out
+    # [cool] now carries an HH:MM:SS timestamp; match the stable tail.
+    assert "gemini-3.8-flash | status=503 | 60s" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
@@ -360,7 +361,8 @@ async def test_transport_error_cools_the_member_for_the_next_request(tmp_path, c
     assert calls == ["gemini-3.8-flash", "gemini-3.6-flash"], (
         "a transport failure is a model health signal; the next request must drift"
     )
-    assert "[cool] gemini-3.8-flash | status=502 | 60s" in capsys.readouterr().out
+    # [cool] now carries an HH:MM:SS timestamp; match the stable tail.
+    assert "gemini-3.8-flash | status=502 | 60s" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio

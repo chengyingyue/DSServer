@@ -409,7 +409,9 @@ async def _upstream_heartbeat(
         while True:
             await asyncio.sleep(HEARTBEAT_INTERVAL)
             waited = int(time.perf_counter() - started)
-            print(f"[wait] {label} | upstream pending | {waited}s", flush=True)
+            import datetime
+            timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+            print(f"[wait] {timestamp} {label} | upstream pending | {waited}s", flush=True)
 
     task = asyncio.create_task(pulse())
     try:
@@ -487,7 +489,10 @@ def create_app(
             model = f"{model}->{resolved}"
         status = response.get("status")
         latency = meta.get("latency_ms")
-        parts = [f"[{kind}] {model}"]
+        import datetime
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        tag = f"[{kind}] {timestamp} {model}"
+        parts = [tag]
         if status is not None:
             parts.append(f"status={status}")
         if prompt is not None:
@@ -537,7 +542,10 @@ def create_app(
         model = chat_request.model if chat_request is not None else "?"
         if resolved_model and resolved_model != model:
             model = f"{model}->{resolved_model}"
-        parts = [f"[failure] {model}", f"status={status}", f"source={source}"]
+        import datetime
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        tag_str = f"[failure] {timestamp} {model}"
+        parts = [tag_str, f"status={status}", f"source={source}"]
         if dimension is not None:
             parts.append(f"dim={dimension}")
         if retry_after is not None:
@@ -573,7 +581,9 @@ def create_app(
         if cooling.seconds <= 0:
             return
         cooling.mark(model)
-        print(f"[cool] {model} | status={status} | {cooling.seconds:g}s", flush=True)
+        import datetime
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        print(f"[cool] {timestamp} {model} | status={status} | {cooling.seconds:g}s", flush=True)
 
     async def persist(record: dict[str, Any], markdown: bool) -> None:
         async with write_lock:
@@ -1155,7 +1165,9 @@ def create_app(
                 count_request, chat_request.messages, counter, chat_request.tools
             )
         except (TokenError, OSError) as error:
-            print(f"[save] token estimate unavailable: {error}", file=sys.stderr, flush=True)
+            import datetime
+            timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+            print(f"[save] {timestamp} token estimate unavailable: {error}", file=sys.stderr, flush=True)
             tokens = None
         message = {
             "role": "assistant",
